@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ragu2"
+version = "2.0.0"
+description = "Ragu2: randomization statistics (TANOVA, GFP, TCT) for ERP map series"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.23",
+    "scipy>=1.9",
+    "matplotlib>=3.6",
+    "PySide6>=6.4",
+    "openpyxl>=3.0",
+    "h5py>=3.0",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+ragu2 = "ragu2.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["ragu2*"]
+
+[tool.setuptools.package-data]
+"ragu2.core" = ["*.csv"]
+"ragu2.gui" = ["icon_files/*.svg", "icon_files/*.png"]
