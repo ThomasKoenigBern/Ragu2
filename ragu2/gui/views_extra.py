@@ -11,7 +11,7 @@ from ..core import design as dsg
 from ..core import microstates as msa
 from ..core.project import RaguError
 from ..core.topomap import draw_map
-from .common import canvas_with_toolbar, error
+from .common import canvas_with_toolbar, error, p_is, pfmt
 from . import headers as hdr
 from .views import BaseView, _nearest, _remove_artists, cell_layout
 
@@ -214,7 +214,7 @@ class ContrastView(BaseView):
             + ("" if r["paired"] else f" vs {r['n_neg']}") + f", window {r['window'][0]:g} to "
             f"{r['window'][1]:g} {self.unit}{', normalized' if r['normalized'] else ''} &nbsp;|&nbsp; "
             f"t-max {r['t'][imax]:.3f} at {labels[imax]}, t-min {r['t'][imin]:.3f} at {labels[imin]} "
-            f"&nbsp;|&nbsp; <b>TANOVA p = {r['p_tanova']:.4f}</b> ({r['n_runs']} runs)")
+            f"&nbsp;|&nbsp; <b>TANOVA p {p_is(r['p_tanova'])}</b> ({r['n_runs']} runs)")
         fig.tight_layout(rect=(0, 0.03, 1, 0.96))
         self.canvas.draw_idle()
         rows = [("Mean +", r["mean_pos"]), ("Mean −", r["mean_neg"]), ("Difference", r["diff"]),
@@ -453,7 +453,7 @@ class MicrostateView(BaseView):
         for m in range(k):
             for j in range(len(msa.FEATURES)):
                 v = p[m, j]
-                it = QtWidgets.QTableWidgetItem("n/a" if not np.isfinite(v) else f"{v:.4f}")
+                it = QtWidgets.QTableWidgetItem(pfmt(v))
                 if np.isfinite(v) and v < thr:
                     it.setBackground(QtGui.QColor(170, 230, 170))
                 self.table.setItem(m, j, it)
@@ -546,7 +546,7 @@ class MicrostateView(BaseView):
         ax.grid(axis="y", color="#e6e6e6", zorder=0)
         title = f"Class {m + 1}: {msa.FEATURES[j]}, {dsg.term_label(run['term'])}"
         if np.isfinite(pv):
-            title += f" (p = {pv:.4f})"
+            title += f" (p {p_is(pv)})"
         if len(labels) == 1:
             title += "\n(feature of all data; the test uses leave-one-out values)"
         ax.set_title(title, fontsize=9, color=MS_COLORS[m % len(MS_COLORS)])
@@ -580,15 +580,49 @@ class MicrostateView(BaseView):
 
 # ---------------------------------------------------------------------------
 class RunInfoView(BaseView):
-    """Information node of a TANOVA / GFP / microstate statistics analysis: its parameters."""
+    """Information node of an analysis (TANOVA, GFP, microstate statistics, TCT): its parameters and
+    editable notes (stored in the project)."""
     kind = "info"
 
     def __init__(self, prj, nid, parent=None, yoke=None):
         super().__init__(prj, nid, parent, yoke)
         from .dialogs_data import run_info_html
         lay = QtWidgets.QVBoxLayout(self)
+        split = QtWidgets.QSplitter(QtCore.Qt.Vertical)
         self.text = QtWidgets.QTextBrowser()
         self.text.setOpenExternalLinks(False)
         self.text.setHtml(run_info_html(prj, nid))
-        lay.addWidget(self.text)
+        split.addWidget(self.text)
+        box = QtWidgets.QWidget()
+        bl = QtWidgets.QVBoxLayout(box)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.addWidget(QtWidgets.QLabel("<b>Notes</b> (saved with the project)"))
+        self.notes = QtWidgets.QPlainTextEdit()
+        self.notes.setPlaceholderText("Notes on this analysis, e.g. its purpose or the interpretation of the results")
+        self.notes.setPlainText(str(prj.node(nid).params.get("notes", "") or ""))
+        bl.addWidget(self.notes)
+        split.addWidget(box)
+        split.setSizes([500, 200])
+        lay.addWidget(split)
+        self._timer = QtCore.QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(400)
+        self._timer.timeout.connect(self.save_notes)
+        self.notes.textChanged.connect(self._timer.start)
         self._yoke_connect()
+
+    def save_notes(self):
+        if self.nid not in self.prj.nodes:
+            return
+        before = self.prj.modified
+        self.prj.set_notes(self.nid, self.notes.toPlainText())
+        if self.prj.modified != before:
+            win = self.window()
+            if hasattr(win, "_update_title"):
+                win._update_title()
+
+    def hideEvent(self, ev):
+        if self._timer.isActive():
+            self._timer.stop()
+            self.save_notes()
+        super().hideEvent(ev)

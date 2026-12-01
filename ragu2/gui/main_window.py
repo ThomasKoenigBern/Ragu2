@@ -19,7 +19,7 @@ from . import dialogs_ms as dlm
 from . import views
 from . import views_extra as vx
 from .citation import references_html
-from .common import ask, error, guarded, info, run_with_progress
+from .common import ask, error, guarded, info, run_with_progress, p_is
 from .help import HelpDialog
 
 from .icons import KIND_LABEL, node_icon
@@ -41,6 +41,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree.setIconSize(QtCore.QSize(22, 22))
         self.tree.customContextMenuRequested.connect(self._context_menu)
         self.tree.itemDoubleClicked.connect(lambda it, _c: self.open_node(it.data(0, QtCore.Qt.UserRole)))
+        self.tree.itemCollapsed.connect(self._branch_collapsed)
         self.tree.currentItemChanged.connect(lambda *_: self._update_actions())
 
         logw = QtWidgets.QWidget()
@@ -133,9 +134,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.a_within = self._act(m, "&Within design...", self.within_design)
         self.a_between = self._act(m, "&Between design...", self.between_design)
 
-        m = mb.addMenu("&Analysis and Results")
-        self._act(m, "&Options...", self.options)
-        m.addSeparator()
+        m = mb.addMenu("&Analyze")
         self.a_tct = self._act(m, "Topographic &consistency...", self.tct)
         self.a_topo = self._act(m, "&Topographic tests...", lambda: self.tests("topographic"))
         self.a_gfp = self._act(m, "&GFP tests...", lambda: self.tests("gfp"))
@@ -148,6 +147,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.a_ms_load = self._act(m, "&Load microstate maps...", self.ms_load)
         self.a_ms_save = self._act(m, "Sa&ve microstate maps...", self.ms_save)
         self.a_ms_stats = self._act(m, "Microstate &statistics...", self.ms_stats)
+        m.addSeparator()
+        self._act(m, "&Options...", self.options, tip="Randomization runs, p threshold and random seed")
 
         m = mb.addMenu("&View")
         self._act(m, "&Arrange all", self.arrange_all, "Ctrl+Shift+A",
@@ -158,6 +159,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         m = mb.addMenu("&Help")
         self._act(m, "&Help contents", self.help, QtGui.QKeySequence.HelpContents)
+        self._act(m, "Check for &updates...", self.check_updates, None,
+                  "Compare with the latest version on GitHub and install it")
         self._act(m, "&About Ragu2", self.about)
 
     # ---------------------------------------------------------- project glue
@@ -198,12 +201,12 @@ class MainWindow(QtWidgets.QMainWindow):
             it.setIcon(0, node_icon(node.kind))
             tip = f"{node.id}: {KIND_LABEL.get(node.kind, node.kind.replace('_', ' '))}"
             if node.is_test:
-                tip += f", min p = {np.min(node.results['p']):.4f}"
+                tip += f", min p {p_is(np.min(node.results['p']))}"
             if node.kind == MSSTATS:
                 for r in ms_tests(node):
                     p = np.asarray(r.get("p", []), float)
                     if p.size and np.isfinite(p).any():
-                        tip += f"; {dsg.term_label(r['term'])}: min p = {np.nanmin(p):.4f}"
+                        tip += f"; {dsg.term_label(r['term'])}: min p {p_is(np.nanmin(p))}"
             if node.kind == RUN:
                 tip += "; effects: " + "; ".join(dsg.term_label(t) for t in node.params.get("terms", []))
                 ftxt = self.prj.filter_description(node.id, node.params.get("filter"))
@@ -211,7 +214,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if node.kind == TCT:
                 p = np.asarray(node.results.get("p", []), float)
                 if p.size:
-                    tip += f", min p = {np.nanmin(p):.4f}"
+                    tip += f", min p {p_is(np.nanmin(p))}"
             it.setToolTip(0, tip)
             if parent_item is None:
                 self.tree.addTopLevelItem(it)
@@ -235,6 +238,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_actions()
         self._update_title()
 
+    def _branch_collapsed(self, item):
+        """Close the displays of the nodes hidden by collapsing a branch (not of the collapsed node)."""
+        nid = item.data(0, QtCore.Qt.UserRole)
+        try:
+            hidden = {d.id for d in self.prj.descendants(nid)}
+        except Exception:      # noqa: BLE001 - node no longer in the project
+            return
+        for sw in list(self.mdi.subWindowList()):
+            v = self.view_of(sw)
+            if getattr(v, "nid", None) in hidden:
+                sw.close()
+
     def current_id(self):
         it = self.tree.currentItem()
         if it is None:
@@ -257,10 +272,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.a_filter.setEnabled(data and not test_children and not filtered)
         self.a_baseline.setEnabled(data and not test_children)
         self.a_info.setEnabled(has)
-        self.a_tct.setEnabled(data or (has and n.kind in (TOPO, TCT)))
         design = has and (self.prj.dataset(n.id)["within"] or self.prj.dataset(n.id)["between"])
         start = self.prj.analysis_start(n.id) if has else None
         run_of = n.params.get("analysis") if has and n.kind == RUN else None
+        tct_start = self.prj.analysis_start(n.parent) if has and n.kind == TCT else start
+        self.a_tct.setEnabled(has and (tct_start.is_data or tct_start.kind == TOPO)
+                              and run_of in (None, "tct", "topographic"))
         self.a_topo.setEnabled(bool(design) and has and (start.is_data or start.kind == TOPO)
                                and run_of in (None, "topographic"))
         self.a_gfp.setEnabled(bool(design) and has and (start.is_data or start.kind == GFP)
@@ -717,7 +734,7 @@ class MainWindow(QtWidgets.QMainWindow):
                              "Delete them and apply the new design?"):
                 return
             delete = True
-        seed = int(np.random.default_rng().integers(0, 2 ** 31 - 1))
+        seed = self.prj.new_seed()
         if between:
             ok, _ = run_with_progress(self, "Generating permutations", self.prj.set_between_design, root.id,
                                       factors, include=[bool(x) for x in dlg.include], seed=seed,
@@ -759,15 +776,16 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         if n.kind == TCT:                       # repeat on the node the TCT node belongs to
             n = self.prj.node(n.parent)
+        n = self.prj.analysis_start(n.id)
         if not (n.is_data or n.kind == TOPO):
             error(self, "The TCT is computed on data nodes or on the residuals of topographic test nodes.")
             return
         dlg = dla.TCTDialog(self, self.prj, n.id)
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
-        seed = int(np.random.default_rng().integers(0, 2 ** 31 - 1))
         ok, nid = run_with_progress(self, "Topographic consistency test", self.prj.run_tct, n.id,
-                                    between=dlg.between(), within=dlg.within(), seed=seed)
+                                    between=dlg.between(), within=dlg.within(), seed=self.prj.new_seed(),
+                                    **dlg.window_values())
         if ok and nid:
             self.rebuild_tree(nid)
             self.open_node(nid)
@@ -782,11 +800,15 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         title = "Topographic tests" if domain == "topographic" else "GFP tests"
         ok, ids = run_with_progress(self, title, self.prj.run_tests, n.id, dlg.terms(), domain=domain,
-                                    filters=dlg.filters() or None, sequential=dlg.sequential())
+                                    filters=dlg.filters() or None, sequential=dlg.sequential(),
+                                    **dlg.window_values())
         if ok and ids:
-            self.rebuild_tree(ids[-1])
-            for i in ids:
-                self._open_view(views.TanovaView, i, self._short(self.prj.node(i)))
+            if dlg.display_all():
+                self.rebuild_tree(ids[-1])
+                for i in ids:
+                    self._open_view(views.TanovaView, i, self._short(self.prj.node(i)))
+            else:          # select the information node; results open on double-click
+                self.rebuild_tree(self.prj.node(ids[0]).parent)
 
     def overall(self):
         n = self._need()
@@ -825,7 +847,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
         v = dlg.values()
-        seed = int(np.random.default_rng().integers(0, 2 ** 31 - 1))
+        seed = self.prj.new_seed()
         ok, nid = run_with_progress(self, "Identifying microstate maps", self.prj.identify_microstates, n.id,
                                     seed=seed, **v)
         if not ok:
@@ -890,13 +912,20 @@ class MainWindow(QtWidgets.QMainWindow):
         ok, ids = run_with_progress(self, "Microstate statistics", self.prj.run_microstate_stats, n.id, terms,
                                     k=k, window_start=ws, window_end=we, filters=flt or None)
         if ok and ids:
-            self.rebuild_tree(ids[-1])
-            for nid in ids:
-                self._open_view(vx.MicrostateView, nid, self._short(self.prj.node(nid)))
+            if dlg.display_all():
+                self.rebuild_tree(ids[-1])
+                for nid in ids:
+                    self._open_view(vx.MicrostateView, nid, self._short(self.prj.node(nid)))
+            else:
+                self.rebuild_tree(self.prj.node(ids[0]).parent)
 
     # ------------------------------------------------------------------ help
     def help(self):
         HelpDialog(self).show()
+
+    def check_updates(self):
+        from .updates import UpdateDialog
+        UpdateDialog(self).exec()
 
     def about(self):
         QtWidgets.QMessageBox.about(

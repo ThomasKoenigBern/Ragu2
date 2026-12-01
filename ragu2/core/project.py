@@ -28,13 +28,13 @@ RAW, PROCESSED, TOPO, GFP = "raw", "processed", "topographic_test", "gfp_test"
 MSMAPS, MSSTATS = "microstate_maps", "microstate_stats"
 TCT = "tct"
 RUN = "analysis_run"     # information node of one call of the TANOVA / GFP / microstate statistics
-RUN_TITLES = {"topographic": "TANOVA", "gfp": "GFP", "microstates": "Microstate statistics"}
+RUN_TITLES = {"topographic": "TANOVA", "gfp": "GFP", "microstates": "Microstate statistics", "tct": "TCT"}
 DATA_KINDS = (RAW, PROCESSED)
 TEST_KINDS = (TOPO, GFP)
 MS_KINDS = (MSMAPS, MSSTATS)
 
 DEFAULT_OPTIONS = {"n_runs": 5000, "normalize": False, "threshold": 0.05,
-                   "window_start": None, "window_end": None, "mean_interval": False}
+                   "window_start": None, "window_end": None, "mean_interval": False, "seed": None}
 
 
 class RaguError(Exception):
@@ -479,7 +479,7 @@ class Project:
         self._check_factor_names(ds, factors, ds["between"])
         self._design_guard(node, delete_analyses)
         if seed is None:
-            seed = int(np.random.default_rng().integers(0, 2 ** 31 - 1))
+            seed = self.new_seed()
         new = []
         for f in factors:
             vals = list(f["values"])
@@ -510,7 +510,7 @@ class Project:
         self._check_factor_names(ds, ds["within"], factors)
         self._design_guard(node, delete_analyses)
         if seed is None:
-            seed = int(np.random.default_rng().integers(0, 2 ** 31 - 1))
+            seed = self.new_seed()
         new = []
         for f in factors:
             vals = list(f["values"])
@@ -542,11 +542,14 @@ class Project:
     # -------------------------------------------------------------- options
     def set_options(self, n_runs: int | None = None, normalize: bool | None = None,
                     threshold: float | None = None, window_start="keep", window_end="keep",
-                    mean_interval: bool | None = None):
-        """Randomization options: runs, GFP normalization, p threshold, analysis window.
+                    mean_interval: bool | None = None, seed="keep"):
+        """Randomization options: runs, p threshold, random seed, and the defaults of the analysis
+        window, the averaging across it and the GFP normalization (each analysis can set these).
 
         Arguments left out keep their current value; ``window_start`` / ``window_end``
-        = None means the start / end of the epoch.
+        = None means the start / end of the epoch. ``seed``: an integer used by all analyses
+        that draw random numbers (permutations of a design, TCT, contrasts, microstate
+        identification); None: a new random seed for every analysis (stored with its results).
         """
         if n_runs is not None:
             n_runs = int(n_runs)
@@ -566,19 +569,41 @@ class Project:
             self.options["window_end"] = None if window_end is None else float(window_end)
         if mean_interval is not None:
             self.options["mean_interval"] = bool(mean_interval)
+        if seed != "keep":
+            if seed is not None and not 0 <= int(seed) < 2 ** 31:
+                raise RaguError("The seed must be an integer between 0 and 2147483647.")
+            self.options["seed"] = None if seed is None else int(seed)
         o = self.options
         self._log("set_options", n_runs=o["n_runs"], normalize=o["normalize"], threshold=o["threshold"],
                   window_start=o["window_start"], window_end=o["window_end"],
-                  mean_interval=o["mean_interval"])
+                  mean_interval=o["mean_interval"], seed=o["seed"])
 
-    def _frames(self, nid):
+    def new_seed(self) -> int:
+        """Seed of a new analysis: the fixed seed of the options if one is set, else a random one."""
+        s = self.options.get("seed")
+        if s is not None:
+            return int(s)
+        return int(np.random.default_rng().integers(0, 2 ** 31 - 1))
+
+    def _window(self, window_start="options", window_end="options"):
+        o = self.options
+        return (o["window_start"] if window_start == "options" else window_start,
+                o["window_end"] if window_end == "options" else window_end)
+
+    def _frames(self, nid, window_start="options", window_end="options"):
         ds = self.dataset(nid)
         T = self.root(nid).data.shape[2]
         try:
-            return stats.window_frames(T, ds["delta_x"], ds["onset"],
-                                       (self.options["window_start"], self.options["window_end"]))
+            return stats.window_frames(T, ds["delta_x"], ds["onset"], self._window(window_start, window_end))
         except ValueError as e:
             raise RaguError(str(e)) from e
+
+    def set_notes(self, node: str, text: str):
+        """Free-text notes of a node (shown and edited in the display of information nodes)."""
+        n = self.node(node)
+        if str(text) != str(n.params.get("notes", "")):
+            n.params["notes"] = str(text)
+            self.modified = True
 
     # ------------------------------------------------------------------ TCT
     def tct_strata(self, node: str, between: Sequence[str] = (), within: Sequence[str] | None = None):
@@ -647,14 +672,18 @@ class Project:
 
     def run_tct(self, node: str, between: Sequence[str] = (), within: Sequence[str] | None = None,
                 seed: int | None = None, group_by: str | None = None, name: str | None = None,
-                progress=None) -> str:
-        """Topographic consistency test of every stratum; the results go to a new TCT node.
+                progress=None, window_start="options", window_end="options",
+                mean_interval: bool | None = None) -> str:
+        """Topographic consistency test of every stratum; the results go to a new TCT node below
+        a new information node ("TCT").
 
         On a data node the test uses its data; on a topographic test node it uses the
         residual after that test. See ``tct_strata`` for ``between`` and ``within``
-        (``group_by`` is the single-factor form of ``between`` of earlier versions).
+        (``group_by`` is the single-factor form of ``between`` of earlier versions). The
+        window (None = start / end of the epoch) and the averaging across it default to the
+        options. Returns the id of the TCT node.
         """
-        n = self.node(node)
+        n = self.analysis_start(node)
         if not (n.is_data or n.kind == TOPO):
             raise RaguError("The TCT is computed on data nodes or on the residuals of topographic test nodes.")
         between = list(between or ([group_by] if group_by else []))
@@ -662,24 +691,36 @@ class Project:
         groups, glabels, cells, clabels = self.tct_strata(n.id, between, within)
         data = self.tct_cell_data(self.residual(n.id), cells)
         if seed is None:
-            seed = int(np.random.default_rng().integers(0, 2 ** 31 - 1))
-        f0, f1 = self._frames(node)
+            seed = self.new_seed()
+        ws, we = self._window(window_start, window_end)
+        f0, f1 = self._frames(n.id, ws, we)
         o = self.options
-        res = stats.tct(data, groups, o["n_runs"], f0, f1, o["mean_interval"], o["threshold"],
+        mean_interval = o["mean_interval"] if mean_interval is None else bool(mean_interval)
+        res = stats.tct(data, groups, o["n_runs"], f0, f1, mean_interval, o["threshold"],
                         seed, progress)
+        times = self.times(n.id)
         res.update({"group_labels": glabels, "group_by": " \u00d7 ".join(between), "seed": seed,
                     "n_runs": o["n_runs"], "threshold": o["threshold"],
-                    "mean_interval": o["mean_interval"],
+                    "mean_interval": mean_interval,
                     "group_members": [g.astype(np.int64) for g in groups],
                     "cell_labels": clabels, "cell_members": [c.astype(np.int64) for c in cells],
                     "between": between, "within": within if within is not None else "conditions"})
+        run = self._new_run_node(n.id, "tct", {
+            "between": between, "within": within if within is not None else "conditions",
+            "strata": tct_strata_label(between, within), "n_runs": o["n_runs"], "threshold": o["threshold"],
+            "mean_interval": mean_interval, "window": [float(times[f0]), float(times[f1])],
+            "frames": [f0, f1], "seed": seed, "start": n.id, "start_name": n.name,
+            "groups": glabels, "cells": clabels})
         nid = self._new_id()
-        tn = Node(nid, name or "TCT: " + tct_strata_label(between, within), TCT, n.id,
+        tn = Node(nid, name or tct_strata_label(between, within), TCT, run.id,
                   {"between": between, "within": within if within is not None else "conditions",
                    "seed": seed})
         tn.results = res
         self.nodes[nid] = tn
-        self._log("run_tct", n.id, between=between, within=within, seed=seed, name=name)
+        kw = {} if (ws, we) == self._window() else {"window_start": ws, "window_end": we}
+        if mean_interval != o["mean_interval"]:
+            kw["mean_interval"] = mean_interval
+        self._log("run_tct", n.id, between=between, within=within, seed=seed, name=name, **kw)
         return nid
 
     # ---------------------------------------------------------------- tests
@@ -801,10 +842,16 @@ class Project:
                 raise RaguError(f"Filter on unknown factor {f['factor']}.")
             if not f["levels"]:
                 raise RaguError(f"The filter on {f['factor']} keeps no level.")
+            fac = next(x for x in list(ds["within"]) + list(ds["between"]) if x["name"] == f["factor"])
+            if fac["type"] != dsg.CATEGORICAL:
+                raise RaguError(f"{f['factor']} is continuous and cannot be filtered.")
+            known = set(float(v) for v in dsg.factor_levels(fac))
+            if not set(f["levels"]) <= known:
+                raise RaguError(f"The filter on {f['factor']} names levels that do not exist.")
             for t in terms:
-                if f["factor"] in t:
-                    raise RaguError(f"{f['factor']} is part of the effect {dsg.term_label(t)} and cannot "
-                                    "be filtered.")
+                if f["factor"] in t and len(f["levels"]) < 2:
+                    raise RaguError(f"{f['factor']} is part of the effect {dsg.term_label(t)}; its filter "
+                                    "must keep at least two levels.")
         S, C = self.root(nid).data.shape[:2]
         cm, sm = dsg.filter_masks(ds["within"], ds["between"], flt, S, C)
         if not cm.any():
@@ -818,15 +865,20 @@ class Project:
         return dsg.all_terms([f["name"] for f in ds["within"]], [f["name"] for f in ds["between"]])
 
     def run_tests(self, node: str, terms: Sequence[Sequence[str]], domain: str = "topographic",
-                  progress=None, filters=None, sequential: bool = True) -> list[str]:
+                  progress=None, filters=None, sequential: bool = True, window_start="options",
+                  window_end="options", normalize: bool | None = None,
+                  mean_interval: bool | None = None) -> list[str]:
         """Run tests of several effects; every effect gets its own node.
 
         ``domain``: 'topographic' (TANOVA) or 'gfp'. ``sequential``: each test runs on the
         residual of the previous one (the nodes form a chain); otherwise all tests run on
         the data / residual of ``node`` (sibling nodes). ``filters``: restrict the tests to
-        levels of factors that are not in any of the effects, as {factor: [level values]}
+        levels of factors (factors of an effect must keep at least two levels), as {factor: [level values]}
         or [{"factor": name, "levels": [...]}]; tests started from a filtered test node
-        keep its filter. Returns the new node ids.
+        keep its filter. ``window_start`` / ``window_end`` (None = start / end of the epoch),
+        ``mean_interval`` (average across the window) and ``normalize`` (topographic tests:
+        maps scaled to GFP = 1) default to the options; tests started from a test node keep
+        its normalization. Returns the new node ids.
         """
         if domain not in ("topographic", "gfp"):
             raise RaguError("domain must be 'topographic' or 'gfp'.")
@@ -845,17 +897,19 @@ class Project:
         ftxt = self.filter_description(start.id, flt)
         ds = self.dataset(node)
         o = self.options
-        f0, f1 = self._frames(node)
+        ws, we = self._window(window_start, window_end)
+        f0, f1 = self._frames(start.id, ws, we)
+        mean_interval = o["mean_interval"] if mean_interval is None else bool(mean_interval)
         if start.is_test:
             normalize = start.params.get("normalize", False)
         else:
-            normalize = bool(o["normalize"]) if kind == TOPO else False
+            normalize = (bool(o["normalize"]) if normalize is None else bool(normalize)) if kind == TOPO else False
         times = self.times(node)
         created = []
         run = self._new_run_node(start.id, domain, {
             "terms": [list(t) for t in terms], "filter": flt, "filter_text": ftxt,
             "sequential": bool(sequential), "n_runs": o["n_runs"], "threshold": o["threshold"],
-            "normalize": normalize, "mean_interval": o["mean_interval"],
+            "normalize": normalize, "mean_interval": mean_interval,
             "window": [float(times[f0]), float(times[f1])], "frames": [f0, f1],
             "start": start.id, "start_name": start.name})
         parent = run.id
@@ -869,7 +923,7 @@ class Project:
                     "filter": flt, "sequential": bool(sequential),
                     "term": list(term), "domain": domain, "n_runs": o["n_runs"],
                     "threshold": o["threshold"], "normalize": normalize,
-                    "mean_interval": o["mean_interval"],
+                    "mean_interval": mean_interval,
                     "window": [float(times[f0]), float(times[f1])], "frames": [f0, f1],
                     "time": times[f0:f1 + 1].copy()})
                 self.nodes[nid] = tn
@@ -883,7 +937,7 @@ class Project:
                         return progress((i + frac) / len(terms),
                                         f"Test {i + 1}/{len(terms)} ({dsg.term_label(term)}): {msg}")
                     try:
-                        res = stats.run_term_test(Y, st, o["n_runs"], f0, f1, o["mean_interval"], prog)
+                        res = stats.run_term_test(Y, st, o["n_runs"], f0, f1, mean_interval, prog)
                     except ValueError as e:
                         raise RaguError(str(e)) from e
                 except BaseException:
@@ -892,7 +946,7 @@ class Project:
                         del self.nodes[run.id]
                     raise
                 tn.results.update(res)
-                if o["mean_interval"]:
+                if mean_interval:
                     tn.params["time"] = np.array([0.5 * (times[f0] + times[f1])])
                 created.append(nid)
                 if sequential:
@@ -904,6 +958,12 @@ class Project:
             kw["filters"] = {f["factor"]: f["levels"] for f in flt}
         if not sequential:
             kw["sequential"] = False
+        if (ws, we) != self._window():
+            kw.update(window_start=ws, window_end=we)
+        if mean_interval != o["mean_interval"]:
+            kw["mean_interval"] = mean_interval
+        if kind == TOPO and not start.is_test and normalize != bool(o["normalize"]):
+            kw["normalize"] = normalize
         self._log("run_tests", start.id, [list(t) for t in terms], domain=domain, **kw)
         return created
 
@@ -984,7 +1044,7 @@ class Project:
         normalize = o["normalize"] if normalize is None else bool(normalize)
         n_runs = o["n_runs"] if n_runs is None else int(n_runs)
         if seed is None:
-            seed = int(np.random.default_rng().integers(0, 2 ** 31 - 1))
+            seed = self.new_seed()
         try:
             res = stats.contrast(X, ds, times, pos, neg, start, end, normalize, group_by, n_runs, seed)
         except ValueError as e:
@@ -1045,7 +1105,7 @@ class Project:
         if algorithm not in ("kmeans", "aahc"):
             raise RaguError("algorithm must be 'kmeans' or 'aahc'.")
         if seed is None:
-            seed = int(np.random.default_rng().integers(0, 2 ** 31 - 1))
+            seed = self.new_seed()
         o = self.options
         ws = o["window_start"] if window_start == "options" else window_start
         we = o["window_end"] if window_end == "options" else window_end
@@ -1168,8 +1228,8 @@ class Project:
 
         ``node``: a microstate maps node. ``terms``: list of factor combinations. The window
         defaults to the analysis window of the options (None = start / end of the epoch).
-        ``filters``: restrict the statistics to levels of factors that are not in any of the
-        effects (see ``run_tests``). Every effect gets its own child node of the maps node;
+        ``filters``: restrict the statistics to levels of factors (factors of an effect keep at least two
+        levels, see ``run_tests``). Every effect gets its own node, in a cascade below an information node;
         returns their ids."""
         n, ms = self._ms(node)
         ds = self.dataset(n.id)

@@ -104,7 +104,9 @@ def test_overall_and_tct(prj):
     assert o["p_global"] < 0.05 and o["critical_duration"] >= 1
     t = prj.run_tct("N1", group_by="G", seed=3)
     r = prj.node(t).results
-    assert prj.node(t).kind == "tct" and prj.node(t).parent == "N1"
+    run = prj.node(prj.node(t).parent)
+    assert prj.node(t).kind == "tct" and run.kind == "analysis_run" and run.parent == "N1"
+    assert run.name == "TCT" and run.params["analysis"] == "tct" and run.params["seed"] == 3
     assert r["p"].shape == (2, 4, 60)
 
 
@@ -387,3 +389,49 @@ def test_migrate_multi_effect_ms_node():
     assert p.node("N99").kind == "analysis_run"
     kids = p.children("N99")
     assert len(kids) == 1 and kids[0].name == "A" and p.children(kids[0].id)[0].name == "B"
+
+
+def test_version_compare():
+    from ragu2.gui.updates import is_newer, parse_version
+    assert parse_version("v2.0.10") == (2, 0, 10)
+    assert is_newer("v2.1.0", "2.0.10") and not is_newer("2.0", "2.0.0") and not is_newer("2.0.9", "2.0.10")
+
+
+def test_filter_on_modelled_factor():
+    V = make_data(S=12, C=6, T=30, E=10)
+    def mk(V, cond, grp):
+        q = Project()
+        n = q.import_array(V)
+        q.set_within_design(n, [{"name": "Cond", "type": "categorical", "values": cond}], seed=1)
+        q.set_between_design(n, [{"name": "G", "type": "categorical", "values": grp}], seed=2)
+        q.set_options(n_runs=200)
+        return q, n
+    p, n = mk(V, [1, 2, 3, 1, 2, 3], [1] * 4 + [2] * 4 + [3] * 4)
+    ids = p.run_tests(n, [["Cond"], ["Cond", "G"]], filters={"Cond": [1, 3], "G": [1, 3]})
+    keep_c, keep_s = [0, 2, 3, 5], list(range(4)) + list(range(8, 12))
+    q, m = mk(V[keep_s][:, keep_c], [1, 3, 1, 3], [1] * 4 + [3] * 4)
+    qi = q.run_tests(m, [["Cond"], ["Cond", "G"]])
+    for a, b in zip(ids, qi):
+        assert np.allclose(p.node(a).results["es"], q.node(b).results["es"])
+        assert p.node(a).results["cell_labels"] == q.node(b).results["cell_labels"]
+    with pytest.raises(RaguError):        # a modelled factor must keep two levels
+        p.run_tests(n, [["Cond"]], filters={"Cond": [2]})
+    with pytest.raises(RaguError):
+        p.run_tests(n, [["Cond"]], filters={"Cond": [1, 7]})
+
+
+def test_seed_option_and_explicit_window(prj):
+    prj.set_options(seed=11)
+    t1 = prj.run_tct("N1", within=[])
+    t2 = prj.run_tct("N1", within=[])
+    assert prj.node(t1).results["seed"] == prj.node(t2).results["seed"] == 11
+    assert np.allclose(prj.node(t1).results["p"], prj.node(t2).results["p"])
+    prj.set_options(seed=None)
+    assert prj.options["seed"] is None
+    ids = prj.run_tests("N1", [["W1"]], window_start=0, window_end=20, mean_interval=True, normalize=True)
+    n = prj.node(ids[0])
+    assert n.params["window"] == [0.0, 20.0] and n.params["mean_interval"] and n.params["normalize"]
+    assert prj.options["window_start"] is None and not prj.options["normalize"]
+    assert "window_start=0" in prj.script() and "normalize=True" in prj.script()
+    prj.set_notes(n.parent, "first try")
+    assert prj.node(n.parent).params["notes"] == "first try"

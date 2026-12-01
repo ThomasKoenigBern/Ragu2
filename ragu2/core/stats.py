@@ -115,8 +115,9 @@ def setup_term(term: Sequence[str], within_factors: Sequence[dict], between_fact
     """Design of a term on data (S, C, T, E).
 
     ``filters`` (see design.normalize_filters) restrict the analysis to some levels of
-    factors that are not in the term: excluded conditions / subjects are left out of the
-    test, and the stored permutations are restricted to the remaining units.
+    factors: excluded conditions / subjects are left out of the test, and the stored
+    permutations are restricted to the remaining units. A factor of the term can be
+    filtered as long as at least two of its levels remain.
     """
     wmap = {f["name"]: f for f in within_factors}
     bmap = {f["name"]: f for f in between_factors}
@@ -131,9 +132,9 @@ def setup_term(term: Sequence[str], within_factors: Sequence[dict], between_fact
         cond_ok &= ~np.isnan(np.asarray(wmap[n]["values"], float))
     subj_ok = np.asarray(include, bool).copy()
     if filters:
-        in_term = [f["factor"] for f in dsg.normalize_filters(filters) if f["factor"] in term]
-        if in_term:
-            raise ValueError("A factor of the term cannot be filtered: " + ", ".join(in_term))
+        for f in dsg.normalize_filters(filters):
+            if f["factor"] in term and len(f["levels"]) < 2:
+                raise ValueError(f"{f['factor']} is part of the term; its filter must keep at least two levels.")
         cm, sm = dsg.filter_masks(within_factors, between_factors, filters, S, C)
         cond_ok &= cm
         subj_ok &= sm

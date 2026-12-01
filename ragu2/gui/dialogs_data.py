@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtWidgets
 
 from ..core import io_import, montage as mnt, preprocess, stats
 from ..core import design as dsg
-from .common import MplCanvas, error, ok_cancel, parse_float, fmt_num
+from .common import MplCanvas, error, ok_cancel, parse_float, fmt_num, p_is, pfmt
 from .icons import KIND_LABEL
 
 
@@ -550,10 +550,47 @@ def processing_info_html(prj, nid) -> str:
     return "".join(out)
 
 
-def run_info_html(prj, nid, title=True) -> str:
-    """Parameters of one TANOVA / GFP / microstate statistics analysis (its information node)."""
+def _tct_run_html(prj, nid, title) -> str:
     n = prj.node(nid)
     p = n.params
+    ds = prj.dataset(nid)
+    e = html.escape
+    start = prj.node(n.parent)
+    src = f"data of <i>{e(start.name)}</i>" if start.is_data else \
+        f"residual after the test <i>{e(start.name)}</i>"
+    within = p.get("within")
+    if within is None or isinstance(within, str):
+        cells = "every condition separately"
+    elif not list(within):
+        cells = "all conditions averaged per subject"
+    else:
+        cells = "combinations of " + " \u00d7 ".join(within) + " (conditions of a combination averaged per subject)"
+    between = list(p.get("between") or [])
+    rows = [("Analysis", "Topographic consistency test (TCT)"), ("Started on", src), ("Created", e(n.created)),
+            ("Groups", (" \u00d7 ".join(between) if between else "all included subjects in one group")
+             + (": " + e(", ".join(map(str, p.get("groups", [])))) if between else "")),
+            ("Condition cells", e(cells)), ("Tests", f"{len(p.get('groups', [])) * len(p.get('cells', []))} "
+                                                     "(groups \u00d7 condition cells)"),
+            ("Randomization runs", p.get("n_runs")), ("p threshold", p.get("threshold")),
+            ("Random seed", p.get("seed"))]
+    if p.get("window") is not None:
+        rows.append(("Analysis window", f"{p['window'][0]:g} to {p['window'][1]:g} {e(ds['unit'])}"))
+    rows.append(("Averaged over the window", "yes" if p.get("mean_interval") else "no"))
+    out = [f"<h2>{e(n.name)}</h2>"] if title else []
+    out.append("<table cellspacing=4>")
+    out += [f"<tr><td valign=top><b>{a}</b></td><td>{b}</td></tr>" for a, b in rows]
+    out.append("</table>")
+    if p.get("notes") and not title:
+        out.append("<p><b>Notes:</b><br>" + e(p["notes"]).replace("\n", "<br>") + "</p>")
+    return "".join(out)
+
+
+def run_info_html(prj, nid, title=True) -> str:
+    """Parameters of one TANOVA / GFP / microstate statistics / TCT analysis (its information node)."""
+    n = prj.node(nid)
+    p = n.params
+    if p.get("analysis") == "tct":
+        return _tct_run_html(prj, nid, title)
     ds = prj.dataset(nid)
     e = html.escape
     an = p.get("analysis", "topographic")
@@ -617,13 +654,15 @@ def run_info_html(prj, nid, title=True) -> str:
     for d in prj.descendants(nid):
         if d.is_test and prj.run_node_of(d.id) is n:
             pp = np.asarray(d.results.get("p", []), float)
-            res.append((d.name, f"min p = {np.nanmin(pp):.4f}" if pp.size else "-"))
+            res.append((d.name, f"min p {p_is(np.nanmin(pp))}" if pp.size else "-"))
         elif d.kind == "microstate_stats" and prj.run_node_of(d.id) is n:
             r = d.results["tests"][0] if "tests" in d.results else d.results
             pp = np.asarray(r.get("p", []), float)
-            res.append((d.name, f"min p = {np.nanmin(pp):.4f}" if pp.size and np.isfinite(pp).any() else "n/a"))
+            res.append((d.name, f"min p {p_is(np.nanmin(pp))}" if pp.size and np.isfinite(pp).any() else "n/a"))
     if res:
         rows.append(("Results", "<br>".join(f"{e(a)}: {b}" for a, b in res)))
+    if p.get("notes") and not title:
+        rows.append(("Notes", e(p["notes"]).replace("\n", "<br>")))
     out.append("<table cellspacing=4>")
     out += [f"<tr><td valign=top><b>{a}</b></td><td>{b}</td></tr>" for a, b in rows]
     out.append("</table>")
@@ -669,7 +708,7 @@ def node_info_html(prj, nid) -> str:
         out.append(run_info_html(prj, nid, title=False))
     elif n.kind == "tct":
         r = n.results
-        src = prj.node(n.parent)
+        src = prj.analysis_start(n.parent)
         w = r.get("within", "conditions")
         cells = ("every condition separately" if w == "conditions" or w is None else
                  "all conditions averaged" if not len(w) else " \u00d7 ".join(w) + " (conditions averaged within cells)")
@@ -683,7 +722,7 @@ def node_info_html(prj, nid) -> str:
                 ("Randomization runs", r["n_runs"]), ("Threshold", f"{r['threshold']:g}"),
                 ("Averaged over window", "yes" if r.get("mean_interval") else "no"),
                 ("Seed", r.get("seed", "-")),
-                ("Minimal p", f"{np.nanmin(p):.4f}" if p.size else "-")]
+                ("Minimal p", pfmt(np.nanmin(p)) if p.size else "-")]
         out += [f"<tr><td><b>{e(str(x))}</b></td><td>{e(str(y))}</td></tr>" for x, y in rows]
         out.append("</table>")
     if n.is_data:
@@ -717,7 +756,7 @@ def node_info_html(prj, nid) -> str:
         for r in tests:
             p = np.asarray(r["p"], float)
             rows.append((f"Minimal p, {dsg.term_label(r['term'])}",
-                         f"{np.nanmin(p):.4f}" if np.isfinite(p).any() else "n/a"))
+                         pfmt(np.nanmin(p)) if np.isfinite(p).any() else "n/a"))
         out += [f"<tr><td><b>{e(str(a))}</b></td><td>{e(str(b))}</td></tr>" for a, b in rows]
         out.append("</table>")
         out.append(processing_info_html(prj, prj.data_node_of(nid).id))
@@ -735,7 +774,7 @@ def node_info_html(prj, nid) -> str:
                 ("Subjects used", len(np.ravel(n.results.get("subjects_used", [])))),
                 ("Conditions used", ", ".join(ds["conditions"][int(i)] for i in np.ravel(n.results.get("conditions_used", [])))),
                 ("Degrees of freedom (within x between)", f"{n.results.get('df_within')} x {n.results.get('df_between')}"),
-                ("Minimal p", f"{np.min(n.results['p']):.4f}")]
+                ("Minimal p", pfmt(np.min(n.results['p'])))]
         out += [f"<tr><td><b>{e(str(a))}</b></td><td>{e(str(b))}</td></tr>" for a, b in rows]
         out.append("</table>")
         chain = prj.test_chain(nid)
@@ -743,8 +782,8 @@ def node_info_html(prj, nid) -> str:
                    " &rarr; ".join(e(dsg.term_label(t.params["term"])) for t in chain) + "</p>")
         if "overall" in n.results:
             o = n.results["overall"]
-            out.append(f"<h3>Overall statistics</h3><ul><li>Global effect p = {o['p_global']:.4f}</li>"
-                       f"<li>Global count p = {o['p_count']:.4f}</li><li>AUC p = {o['p_auc']:.4f}</li>"
+            out.append(f"<h3>Overall statistics</h3><ul><li>Global effect p {p_is(o['p_global'])}</li>"
+                       f"<li>Global count p {p_is(o['p_count'])}</li><li>AUC p {p_is(o['p_auc'])}</li>"
                        f"<li>Critical duration: {o['critical_duration']} frames</li></ul>")
         out.append(processing_info_html(prj, prj.data_node_of(nid).id))
     return "".join(out)

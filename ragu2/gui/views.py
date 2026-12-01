@@ -8,7 +8,7 @@ from ..core import design as dsg
 from ..core import stats
 from . import headers as hdr
 from ..core.topomap import draw_map
-from .common import MplCanvas, canvas_with_toolbar, grid_shape
+from .common import MplCanvas, canvas_with_toolbar, grid_shape, p_is, pfmt
 
 COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#8c564b", "#e377c2", "#17becf",
           "#7f7f7f", "#bcbd22"]
@@ -415,6 +415,23 @@ class TanovaView(BaseView):
                               "factors across columns")
         self.cb_tr.toggled.connect(lambda _: self._redraw_right())
         bar.addWidget(self.cb_tr)
+        self.mds_zoom = None
+        if not self.is_gfp:
+            bar.addWidget(QtWidgets.QLabel("MDS range:"))
+            self.mds_zoom = QtWidgets.QDoubleSpinBox()
+            self.mds_zoom.setRange(0.25, 20)
+            self.mds_zoom.setSingleStep(0.25)
+            self.mds_zoom.setDecimals(2)
+            self.mds_zoom.setValue(1.0)
+            self.mds_zoom.setSuffix(" \u00d7")
+            self.mds_zoom.setToolTip("Extent of the MDS axes relative to the default (larger: zoomed out). "
+                                     "The mouse wheel over the MDS plot changes it as well.")
+            self.mds_zoom.valueChanged.connect(lambda _: self._redraw_right())
+            bar.addWidget(self.mds_zoom)
+            b = QtWidgets.QPushButton("Enlarge MDS")
+            b.setToolTip("Open the MDS in a view of its own that can be resized (or double-click the MDS plot)")
+            b.clicked.connect(self._open_mds)
+            bar.addWidget(b)
         bar.addStretch(1)
         lay.addLayout(bar)
         self.info = QtWidgets.QLabel()
@@ -438,6 +455,8 @@ class TanovaView(BaseView):
         if not self.averaged:
             self._install_picker(self.canvas, lambda: (self.ax_es, self.ax_p), lambda: self.time,
                                  lambda i0, i1, _ax: self._select(i0, i1), self._double)
+        self.canvas.mpl_connect("scroll_event", self._mds_scroll)
+        self.canvas.mpl_connect("button_press_event", self._mds_click)
         self._redraw_left()
         self._layout_size = None
         self.canvas.resized.connect(self._on_resized)
@@ -524,7 +543,7 @@ class TanovaView(BaseView):
             a2.set_ylim(0, 1)
             a2.set_xticks([])
             a2.set_ylabel("p-value")
-            a2.set_title(f"p = {self.p[0]:.4f}", fontsize=10)
+            a2.set_title(f"p {p_is(self.p[0])}", fontsize=10)
         else:
             t = self.time
             dt = t[1] - t[0] if t.size > 1 else 1
@@ -537,7 +556,6 @@ class TanovaView(BaseView):
             a1.legend(loc="upper right", fontsize=8)
             a1.set_title("Effect size", fontsize=10)
             sig = self._sig_mask()
-            a2.bar(t, (~sig).astype(float), width=dt, color="0.8", linewidth=0)
             if sig.any():
                 a2.bar(t[sig], np.ones(sig.sum()), width=dt, color="#33cc33", linewidth=0)
             a2.plot(t, self.p, "-k", lw=1)
@@ -589,13 +607,13 @@ class TanovaView(BaseView):
         ev = np.sum(ss[i0:i1 + 1]) / max(np.sum(ssi[i0:i1 + 1]), 1e-300)
         if self.averaged:
             span = f"window {self.node.params['window'][0]:g} to {self.node.params['window'][1]:g} {self.unit}"
-            ptxt = f"p = {self.p[0]:.4f}"
+            ptxt = f"p {p_is(self.p[0])}"
         elif i0 == i1:
             span = f"{t[i0]:g} {self.unit}"
-            ptxt = f"p = {self.p[i0]:.4f}"
+            ptxt = f"p {p_is(self.p[i0])}"
         else:
             span = f"{t[i0]:g} to {t[i1]:g} {self.unit}"
-            ptxt = f"mean p = {self.p[i0:i1 + 1].mean():.4f}, min p = {self.p[i0:i1 + 1].min():.4f}"
+            ptxt = f"mean p {p_is(self.p[i0:i1 + 1].mean())}, min p {p_is(self.p[i0:i1 + 1].min())}"
         self.info.setText(f"<b>Selection:</b> {span} &nbsp; | &nbsp; effect size = "
                           f"{self.es[i0:i1 + 1].mean():.4g} &nbsp; | &nbsp; {ptxt} &nbsp; | &nbsp; "
                           f"explained variance of the test's input = {100 * ev:.2f}%" + self._df_note())
@@ -636,10 +654,18 @@ class TanovaView(BaseView):
             draw_map(ax, show[k], mont, scale=scale, fontsize=7, n_grid=40)
         self.right_axes += hdr.grid_headers(fig, grid, li["rows"], li["rk"], li["cols"], li["ck"], fontsize=7)
         axm = fig.add_subplot(self.gs[1, 1])
+        self.ax_mds = axm
         self.right_axes.append(axm)
         i0, i1 = self.sel
         self._draw_mds(axm, self.cond_maps[:, i0:i1 + 1, :].mean(axis=1), mont)
         self.canvas.draw_idle()
+
+    def _mds_scroll(self, ev):
+        """Mouse wheel over the MDS plot: zoom out (down) / in (up)."""
+        if self.mds_zoom is None or ev.inaxes is None or ev.inaxes is not getattr(self, "ax_mds", None):
+            return
+        f = 1.25 if ev.button == "down" else 0.8
+        self.mds_zoom.setValue(min(max(self.mds_zoom.value() * f, 0.25), 20))
 
     def _df_note(self):
         """With 'Effect maps' shown: the degrees of freedom of the effect, which bound the number of
@@ -658,46 +684,130 @@ class TanovaView(BaseView):
         return txt
 
     def _draw_mds(self, ax, eff, mont):
-        n = eff.shape[0]
-        ax.set_title("MDS of the conditional mean maps", fontsize=10)
-        if n < 2 or not np.isfinite(eff).all() or np.allclose(eff - eff.mean(axis=0), 0):
-            ax.axis("off")
-            ax.text(0.5, 0.5, "MDS needs two or more cells", ha="center", va="center", transform=ax.transAxes)
+        draw_mds(ax, eff, mont, self.labels, self.mds_zoom.value() if self.mds_zoom is not None else 1.0)
+
+    def _open_mds(self):
+        """Show the MDS in a view of its own (resizable, linked to the time selection)."""
+        win = self.window()
+        if hasattr(win, "_open_view"):
+            win._open_view(MdsView, self.nid, "MDS: " + self.node.name)
+
+    def _mds_click(self, ev):
+        if ev.dblclick and ev.inaxes is not None and ev.inaxes is getattr(self, "ax_mds", None):
+            self._open_mds()
+
+
+def draw_mds(ax, eff, mont, labels, zoom=1.0, big=False):
+    """MDS of the cell maps ``eff`` (cells x channels) with the maps at the ends of its axes, as in Ragu.
+
+    ``zoom``: extent of the axes relative to the default (larger: zoomed out); ``big``: larger
+    fonts, markers and axis maps (for the separate MDS view)."""
+    fs = 11 if big else 7
+    n = eff.shape[0]
+    ax.set_title("MDS of the conditional mean maps", fontsize=13 if big else 10)
+    if n < 2 or not np.isfinite(eff).all() or np.allclose(eff - eff.mean(axis=0), 0):
+        ax.axis("off")
+        ax.text(0.5, 0.5, "MDS needs two or more cells", ha="center", va="center", transform=ax.transAxes)
+        return
+    nd = 2 if n > 2 else 1
+    coords, axmaps = stats.classical_mds(eff, nd)
+    if coords.shape[1] == 1:
+        coords = np.column_stack([coords, np.zeros(n)])
+    mx = (np.abs(coords).max() * 2.0 or 1) * zoom
+    ax.axhline(0, color="0.6", lw=0.8)
+    ax.axvline(0, color="0.6", lw=0.8)
+    dims, keys = hdr.dims_keys(labels)
+    short = len(dims) > 1 or (dims and dims[0])
+    names = ["/".join(str(l) for l in kk) for kk in keys] if short else list(labels)
+    for k in range(n):
+        ax.plot(coords[k, 0], coords[k, 1], "o", color=COLORS[k % len(COLORS)], ms=10 if big else 7)
+        ax.annotate(names[k], (coords[k, 0], coords[k, 1]), fontsize=fs, xytext=(5, 5),
+                    textcoords="offset points", color=COLORS[k % len(COLORS)])
+    if short:
+        ax.text(0.01, 0.99, "Labels: " + " / ".join(hdr.factor_name(d) for d in dims), transform=ax.transAxes,
+                ha="left", va="top", fontsize=fs, fontweight="bold")
+    ax.set_xlim(-mx, mx)
+    ax.set_ylim(-mx, mx)
+    ax.set_aspect("equal", adjustable="box")
+    ax.tick_params(labelsize=fs)
+    ax.set_xlabel("Dimension 1", fontsize=fs + 1)
+    ax.set_ylabel("Dimension 2" if nd == 2 else "", fontsize=fs + 1)
+    if nd == 1:
+        ax.set_yticks([])
+    if mont is not None:
+        spots = [((0.0, 0.42), -axmaps[:, 0]), ((0.82, 0.42), axmaps[:, 0])]
+        if nd == 2:
+            spots += [((0.41, 0.0), -axmaps[:, 1]), ((0.41, 0.82), axmaps[:, 1])]
+        for (x, y), m in spots:
+            if not np.isfinite(m).all():
+                continue      # dimension without variance
+            ia = ax.inset_axes([x, y, 0.18, 0.18])
+            draw_map(ia, m, mont, n_grid=40 if big else 28, contours=big)
+
+
+class MdsView(BaseView):
+    """The MDS of a topographic test node in a view of its own; follows the linked time selection."""
+    kind = "mds"
+
+    def __init__(self, prj, nid, parent=None, yoke=None):
+        super().__init__(prj, nid, parent, yoke)
+        self.node = n = prj.node(nid)
+        self.ds = prj.dataset(nid)
+        self.unit = self.ds["unit"]
+        self.time = np.asarray(n.params["time"], float).ravel()
+        self.labels = list(n.results["cell_labels"])
+        self.cond_maps, _ = prj.conditional_maps(nid)
+        p = np.asarray(n.results["p"], float).ravel()
+        k = int(np.argmin(p))
+        self.sel = (k, k)
+        lay = QtWidgets.QVBoxLayout(self)
+        bar = QtWidgets.QHBoxLayout()
+        bar.addWidget(QtWidgets.QLabel(f"<b>{n.name}</b>"))
+        self.where = QtWidgets.QLabel()
+        bar.addWidget(self.where)
+        bar.addStretch(1)
+        bar.addWidget(QtWidgets.QLabel("Range:"))
+        self.zoom = QtWidgets.QDoubleSpinBox()
+        self.zoom.setRange(0.25, 20)
+        self.zoom.setSingleStep(0.25)
+        self.zoom.setValue(1.0)
+        self.zoom.setSuffix(" \u00d7")
+        self.zoom.setToolTip("Extent of the axes relative to the default (larger: zoomed out); mouse wheel over the plot")
+        self.zoom.valueChanged.connect(lambda _: self._draw())
+        bar.addWidget(self.zoom)
+        lay.addLayout(bar)
+        w, self.canvas = canvas_with_toolbar(self, (8, 8))
+        lay.addWidget(w, 1)
+        self.canvas.mpl_connect("scroll_event", self._scroll)
+        self.canvas.resized.connect(self._draw)
+        self._draw()
+        self._yoke_connect()
+
+    def _scroll(self, ev):
+        f = 1.25 if ev.button == "down" else 0.8
+        self.zoom.setValue(min(max(self.zoom.value() * f, 0.25), 20))
+
+    def apply_time(self, t0, t1):
+        if self.time.size == 1:
             return
-        nd = 2 if n > 2 else 1
-        coords, axmaps = stats.classical_mds(eff, nd)
-        if coords.shape[1] == 1:
-            coords = np.column_stack([coords, np.zeros(n)])
-        mx = np.abs(coords).max() * 2.0 or 1
-        ax.axhline(0, color="0.6", lw=0.8)
-        ax.axvline(0, color="0.6", lw=0.8)
-        dims, keys = hdr.dims_keys(self.labels)
-        short = len(dims) > 1 or (dims and dims[0])
-        names = ["/".join(str(l) for l in kk) for kk in keys] if short else list(self.labels)
-        for k in range(n):
-            ax.plot(coords[k, 0], coords[k, 1], "o", color=COLORS[k % len(COLORS)], ms=7)
-            ax.annotate(names[k], (coords[k, 0], coords[k, 1]), fontsize=7, xytext=(4, 4),
-                        textcoords="offset points", color=COLORS[k % len(COLORS)])
-        if short:
-            ax.text(0.01, 0.99, "Labels: " + " / ".join(hdr.factor_name(d) for d in dims), transform=ax.transAxes,
-                    ha="left", va="top", fontsize=7, fontweight="bold")
-        ax.set_xlim(-mx, mx)
-        ax.set_ylim(-mx, mx)
-        ax.set_aspect("equal", adjustable="box")
-        ax.tick_params(labelsize=7)
-        ax.set_xlabel("Dimension 1", fontsize=8)
-        ax.set_ylabel("Dimension 2" if nd == 2 else "", fontsize=8)
-        if nd == 1:
-            ax.set_yticks([])
-        if mont is not None:
-            spots = [((0.0, 0.42), -axmaps[:, 0]), ((0.82, 0.42), axmaps[:, 0])]
-            if nd == 2:
-                spots += [((0.41, 0.0), -axmaps[:, 1]), ((0.41, 0.82), axmaps[:, 1])]
-            for (x, y), m in spots:
-                if not np.isfinite(m).all():
-                    continue      # dimension without variance
-                ia = ax.inset_axes([x, y, 0.18, 0.18])
-                draw_map(ia, m, mont, n_grid=28, contours=False)
+        self.sel = (_nearest(self.time, t0), _nearest(self.time, t1))
+        self._draw()
+
+    def _draw(self):
+        i0, i1 = self.sel
+        t = self.time
+        if t.size == 1:
+            span = "averaged window"
+        else:
+            span = f"{t[i0]:g} {self.unit}" if i0 == i1 else f"{t[i0]:g} to {t[i1]:g} {self.unit}"
+        self.where.setText(f"   at {span}")
+        fig = self.canvas.figure
+        fig.clf()
+        ax = fig.add_subplot(111)
+        draw_mds(ax, self.cond_maps[:, i0:i1 + 1, :].mean(axis=1), self.ds.get("montage"), self.labels,
+                 self.zoom.value(), big=True)
+        fig.subplots_adjust(left=0.08, right=0.97, top=0.94, bottom=0.08)
+        self.canvas.draw_idle()
 
 
 # ---------------------------------------------------------------------------
@@ -707,7 +817,7 @@ class TCTView(BaseView):
     def __init__(self, prj, nid, parent=None, yoke=None):
         super().__init__(prj, nid, parent, yoke)
         node = prj.node(nid)
-        src = prj.node(node.parent)
+        src = prj.analysis_start(node.parent)
         self.r = node.results
         self.ds = prj.dataset(nid)
         C0 = prj.root(nid).data.shape[1]
@@ -750,19 +860,25 @@ class TCTView(BaseView):
         bar.addStretch(1)
         lay.addLayout(bar)
         lay.addWidget(QtWidgets.QLabel("<small>Grey bars: p-value; black line: GFP of the mean map; green: "
-                                       "consistent (significant) periods. Click to show the map, drag to "
-                                       "average an interval.</small>"))
-        split = QtWidgets.QSplitter(QtCore.Qt.Horizontal)
-        lay.addWidget(split, 1)
+                                       "consistent (significant) periods. Click in any cell to show the maps of "
+                                       "all cells at that time, drag to average an interval.</small>"))
+        # curves (left) and maps (right) of every cell side by side, rows aligned, in one scroll area
         scroll = QtWidgets.QScrollArea()
         scroll.setWidgetResizable(True)
+        holder = QtWidgets.QWidget()
+        split = QtWidgets.QSplitter(QtCore.Qt.Horizontal, holder)
+        hl = QtWidgets.QHBoxLayout(holder)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.addWidget(split)
         self.canvas = MplCanvas(None, (8, max(3, 1.5 * C)))
-        self.canvas.setMinimumHeight(int(110 * C + 60))
-        scroll.setWidget(self.canvas)
-        split.addWidget(scroll)
-        self.mcanvas = MplCanvas(None, (3.5, 3.5))
+        self.mcanvas = MplCanvas(None, (4, max(3, 1.5 * C)))
+        holder.setMinimumHeight(int(120 * C + 80))
+        split.addWidget(self.canvas)
         split.addWidget(self.mcanvas)
-        split.setSizes([900, 350])
+        split.setSizes([600 + 100 * G, 250 + 120 * G])
+        split.splitterMoved.connect(lambda *_: self.mcanvas.resized.emit())
+        scroll.setWidget(holder)
+        lay.addWidget(scroll, 1)
         self.axes = {}
         self.cursor_art = []
         k = int(np.argmin(self.p[0, 0]))
@@ -774,11 +890,20 @@ class TCTView(BaseView):
             self.canvas.mpl_connect("button_press_event", self._click_single)
         self._draw()
         self.canvas.resized.connect(self._on_resized)
+        self.mcanvas.resized.connect(self._show_map)
         self._yoke_connect()
 
     def _on_resized(self):
         if tuple(self.canvas.figure.get_size_inches()) != getattr(self, "_layout_size", None):
             self._draw()
+
+    def _grid_spec(self, fig, n_row_dims, n_col_dims, left_extra=0.0):
+        """Rows of the curves and of the maps share their vertical positions."""
+        G, C, _ = self.p.shape
+        tpad = 16.0                                   # room for the panel titles
+        top = 0.99 - (hdr.header_space(fig, n_col_dims, 8, tpad) if n_col_dims else 0.02)
+        return fig.add_gridspec(C, G, left=0.06 + left_extra, right=0.97, top=top, bottom=0.06,
+                                hspace=0.6, wspace=0.3), tpad
 
     # ---- yoking
     def _dur_toggled(self, on):
@@ -814,9 +939,7 @@ class TCTView(BaseView):
         self.emit_time(self.time[i0], self.time[i1])
 
     def _click_single(self, ev):
-        if ev.inaxes in self.axes:
-            self.cur = self.axes[ev.inaxes]
-            self._show_map()
+        pass                     # averaged window: the maps of all cells are always shown
 
     # ---- drawing
     def _draw(self):
@@ -828,11 +951,8 @@ class TCTView(BaseView):
         thr = self.r["threshold"]
         rdims, rkeys = hdr.dims_keys(self.cell_labels)
         cdims, ckeys = hdr.dims_keys(self.r["group_labels"])
-        tpad = 16.0                                   # room for the panel titles
-        gs = fig.add_gridspec(C, G, left=0.06 + (hdr.header_space_x(fig, len(rdims), 8, 26.0) if rdims else 0),
-                              right=0.97, top=0.99 - (hdr.header_space(fig, len(cdims), 8, tpad) if cdims
-                                                      else 0.02),
-                              bottom=0.06, hspace=0.6, wspace=0.3)
+        gs, tpad = self._grid_spec(fig, len(rdims), len(cdims),
+                                   hdr.header_space_x(fig, len(rdims), 8, 26.0) if rdims else 0.0)
         grid = {}
         mx = np.nanmax(self.g) * 1.1 if np.isfinite(self.g).any() else 1
         crit = np.asarray(self.r["critical_duration"]).reshape(G, C)
@@ -863,7 +983,7 @@ class TCTView(BaseView):
                 ax.set_ylim(0, mx)
                 ax.tick_params(labelsize=7)
                 hp = np.asarray(self.r["hit_count_p"]).reshape(G, C)[g, c]
-                ax.set_title(f"hit count p = {hp:.3f}", fontsize=8)
+                ax.set_title(f"hit count p {p_is(hp, 3)}", fontsize=8)
         hdr.grid_headers(fig, grid, rdims, rkeys, cdims, ckeys, fontsize=8, top_pad=tpad, left_pad=26.0)
         self._draw_cursor()
         self._show_map()
@@ -883,30 +1003,45 @@ class TCTView(BaseView):
         self.canvas.draw_idle()
 
     def _show_map(self):
-        g, c = self.cur
+        """Maps of every cell (same grid as the curves) at the selected time / interval."""
+        G, C, _ = self.p.shape
         i0, i1 = self.sel
         fig = self.mcanvas.figure
         fig.clf()
-        ax = fig.add_subplot(111)
-        members = np.asarray(self.r["group_members"][g], int)
-        X = self.data[members, c, self.f0:self.f1 + 1]
-        X = np.nanmean(X, axis=1, keepdims=True) if self.time.size == 1 else X
-        subj = np.nanmean(X[:, i0:i1 + 1], axis=1)              # subjects x channels
+        cdims, ckeys = hdr.dims_keys(self.r["group_labels"])
+        gs, tpad = self._grid_spec(fig, 0, len(cdims))
+        tkind = self.map_kind.currentIndex() == 1
+        maps, titles, sig = {}, {}, {}
+        thr = self.r["threshold"]
+        for c in range(C):
+            for g in range(G):
+                members = np.asarray(self.r["group_members"][g], int)
+                X = self.data[members, c, self.f0:self.f1 + 1]
+                X = np.nanmean(X, axis=1, keepdims=True) if self.time.size == 1 else X
+                subj = np.nanmean(X[:, i0:i1 + 1], axis=1)          # subjects x channels
+                maps[(c, g)] = stats.tvalue(subj)[0] if tkind else np.nanmean(subj, axis=0)
+                pv = self.p[g, c, i0:i1 + 1]
+                titles[(c, g)] = f"p {p_is(pv[0], 3)}" if i0 == i1 else f"min p {p_is(np.nanmin(pv), 3)}"
+                sig[(c, g)] = bool(np.nanmin(pv) < thr)
+        if tkind:
+            scale, step = float(self.trange.value()), 1.0
+        else:
+            vals = np.concatenate([np.ravel(m) for m in maps.values()])
+            scale, step = (float(np.nanmax(np.abs(vals))) if np.isfinite(vals).any() else 1.0), None
+        grid = {}
+        mont = self.ds.get("montage")
+        for (c, g), m in maps.items():
+            ax = fig.add_subplot(gs[c, g])
+            grid[(c, g)] = ax
+            draw_map(ax, m, mont, scale=scale, step=step, n_grid=32, fontsize=7, title=titles[(c, g)])
+            ax.title.set_color("#1a8a1a" if sig[(c, g)] else "0.2")
+        hdr.grid_headers(fig, grid, [], [()] * C, cdims, ckeys, fontsize=8, top_pad=tpad)
         t = self.time
         span = f"{t[i0]:g} {self.unit}" if i0 == i1 else f"{t[i0]:g} to {t[i1]:g} {self.unit}"
-        pv = self.p[g, c, i0:i1 + 1]
-        ptxt = f"p = {pv[0]:.4f}" if i0 == i1 else f"min p = {pv.min():.4f}"
-        scale, step = None, None
-        if self.map_kind.currentIndex() == 1:
-            m, df = stats.tvalue(subj)
-            scale, step = float(self.trange.value()), 1.0
-            kind = f"t-map (df = {int(np.max(df))}, max |t| = {np.max(np.abs(m)):.2f}; lines at every t = 1)"
-        else:
-            m = np.nanmean(subj, axis=0)
-            kind = "mean map"
-        draw_map(ax, m, self.ds.get("montage"), show_electrodes=True, scale=scale, step=step,
-                 title=f"{self.cell_labels[c]} | {self.r['group_labels'][g]}\n{span}, {ptxt}\n{kind}",
-                 fontsize=9)
+        if self.r.get("mean_interval"):
+            span = "averaged window"
+        kind = f"t-maps (scale \u00b1{scale:g}, lines at every t)" if tkind else "mean maps (common scale)"
+        fig.text(0.5, 0.003, f"{kind} at {span}", ha="center", va="bottom", fontsize=8)
         self.mcanvas.draw_idle()
 
 
@@ -1088,8 +1223,8 @@ class OverallView(BaseView):
             dt = t[1] - t[0] if t.size > 1 else 0
             per = "; ".join(f"{t[a]:g}–{t[b]:g}" for a, b in np.asarray(o["significant_periods"]).reshape(-1, 2))
             unit = prj.dataset(i)["unit"]
-            vals = [n.name, dsg.term_label(n.params["term"]), f"{o['p_global']:.4f}", f"{o['p_count']:.4f}",
-                    f"{o['p_auc']:.4f}", f"{o['critical_duration']} frames ({o['critical_duration'] * dt:g} {unit})",
+            vals = [n.name, dsg.term_label(n.params["term"]), pfmt(o['p_global']), pfmt(o['p_count']),
+                    pfmt(o['p_auc']), f"{o['critical_duration']} frames ({o['critical_duration'] * dt:g} {unit})",
                     per or "none", str(n.params["n_runs"])]
             for c, v in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(v)
@@ -1119,7 +1254,7 @@ class OverallView(BaseView):
             v = np.asarray(o[key], float)
             ax.hist(v[1:], bins=40, color="0.7")
             ax.axvline(v[0], color="r", lw=2)
-            ax.set_title(f"{title}\np = {p:.4f}", fontsize=9)
+            ax.set_title(f"{title}\np {p_is(p)}", fontsize=9)
             ax.tick_params(labelsize=7)
         y = np.asarray(o["duration_histogram"], float)
         nz = np.flatnonzero(y)

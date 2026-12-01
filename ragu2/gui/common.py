@@ -162,3 +162,24 @@ def ok_cancel(dialog):
     bb.accepted.connect(dialog.accept)
     bb.rejected.connect(dialog.reject)
     return bb
+
+
+def pfmt(p, decimals: int = 4) -> str:
+    """A p-value as text; values that would round to zero are shown as '< 0.0001' (a randomization
+    p-value is never 0: its minimum is 1 / number of runs)."""
+    try:
+        p = float(p)
+    except (TypeError, ValueError):
+        return "n/a"
+    if p != p:
+        return "n/a"
+    lim = 10.0 ** -decimals
+    if round(p, decimals) < lim:
+        return f"< {lim:.{decimals}f}"
+    return f"{p:.{decimals}f}"
+
+
+def p_is(p, decimals: int = 4) -> str:
+    """'= 0.0123' or '< 0.0001', to follow 'p '."""
+    t = pfmt(p, decimals)
+    return t if t.startswith("<") or t == "n/a" else "= " + t

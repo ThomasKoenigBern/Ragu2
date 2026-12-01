@@ -31,7 +31,7 @@ python -m ragu2 project.mat   # open a saved project
 | Data → Import | Import data (file mask + condition tags as `SlurpData.m`, or a file-name table as `SlurpDataFromExcel.m`), Data properties (sampling interval, latency of the first frame), Montage (`.xyz/.sxyz` with axis orientation, Ragu `.mat` `Channel`, or 10-5 labels). Every import creates a top-level node. |
 | Data → Process | Filter (Butterworth, zero phase, notch), Baseline correction, Info. Each step creates a child node; data cannot be filtered twice; nodes with analysis subnodes cannot be processed. |
 | Design | Within design / Between design: any number of categorical or continuous (rank / interval) factors, correlation matrix between factors, 10000 stored permutations per factor; between-subject values from text files or Excel/CSV tables (as in Ragu). |
-| Analysis and Results | Options (runs, GFP normalization, threshold, analysis window, averaging), Topographic consistency (TCT, on data or on the residual of a topographic test node), Topographic tests (TANOVA logic), GFP tests, Overall stats (global effect, global count, AUC, duration threshold), Contrasts (t-maps and a simple TANOVA, as Ragu's t-mapper), Microstate analysis (identify maps with optional cross-validation and label smoothing into a maps node, load / save maps as labelled CSV text, randomization statistics of microstate features for one or several effects, each in its own node, incl. the leave-one-out approach for continuous between factors). The TCT display also shows t-maps. |
+| Analyze | Topographic consistency (TCT, on data or on the residual of a topographic test node), Topographic tests (TANOVA logic), GFP tests, Overall stats (global effect, global count, AUC, duration threshold), Contrasts (t-maps and a simple TANOVA, as Ragu's t-mapper), Microstate analysis (identify maps with optional cross-validation and label smoothing into a maps node, load / save maps as labelled CSV text, randomization statistics of microstate features for one or several effects, each in its own node, incl. the leave-one-out approach for continuous between factors). The TCT display also shows t-maps. Options (randomization runs, p threshold, fixed or random seed) at the bottom; the analysis window, averaging and normalization are set in the dialog of each analysis. Every analysis creates an information node with editable notes. |
 | View | Arrange all (all displays as separate, individually closable windows in the results panel), Show as tabs, Close all. |
 | Help | Help system (F1) covering all functions and the statistics. |
 
@@ -39,8 +39,9 @@ Topographic tests, GFP tests and microstate statistics share one dialog: tick an
 effects (main effects and interactions of any within and between factors); each creates its
 own node, below an information node (*TANOVA*, *GFP* or *Microstate statistics*) that records the
 effects, the filter and all parameters of the call. Topographic and GFP tests run as a *sequence* (each on the residual of the previous
-one) or as separate sibling nodes. Factors that are not modelled can be used as *filters*
-that restrict the analysis to some of their levels (e.g. only Day 1 of a Day x Condition design). Results open in tabs: effect size and
+one) or as separate sibling nodes. Every categorical factor can be used as a *filter*
+that restricts the analysis to some of its levels (e.g. only Day 1 of a Day x Condition design;
+factors of a tested effect keep at least two levels). Results open in tabs: effect size and
 p over time, maps of the effect cells at the selected latency, and an MDS of the effect maps.
 Right-click a node to view its data (or residual), the accumulated Type II / III explained
 variance, to rename it, delete it or show all information about it.
@@ -67,8 +68,8 @@ prj = Project()
 prj.import_data(directory='/data/oddball', mask='*_std.txt', conditions=['std', 'dev'])
 prj.set_data_properties('N1', sampling_interval=2.0, onset=-100.0, unit='ms')
 prj.set_within_design('N1', [{'name': 'Stim', 'type': 'categorical', 'values': [1.0, 2.0]}], seed=1)
-prj.set_options(n_runs=5000, normalize=True)
-ids = prj.run_tests('N1', [['Stim']], domain='topographic')
+prj.set_options(n_runs=5000, seed=None)
+ids = prj.run_tests('N1', [['Stim']], domain='topographic', normalize=True)
 print(prj.node(ids[0]).results['p'])
 # restricted to some levels of an unmodelled factor:
 # prj.run_tests('N1', [['Cond']], filters={'Day': [1.0]})
