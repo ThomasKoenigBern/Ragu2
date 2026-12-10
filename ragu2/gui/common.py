@@ -183,3 +183,41 @@ def p_is(p, decimals: int = 4) -> str:
     """'= 0.0123' or '< 0.0001', to follow 'p '."""
     t = pfmt(p, decimals)
     return t if t.startswith("<") or t == "n/a" else "= " + t
+
+
+class TimeSpinBox(QtWidgets.QDoubleSpinBox):
+    """Latency entry: the arrow buttons / keys move to the neighbouring time frame (one sampling
+    interval), starting from the frame nearest to the current value; typed values are kept."""
+
+    def __init__(self, times, decimals: int = 3, parent=None):
+        super().__init__(parent)
+        self._t = np.asarray(times, float).ravel()
+        self.setDecimals(decimals)
+        dt = float(self._t[1] - self._t[0]) if self._t.size > 1 else 1.0
+        self.setSingleStep(abs(dt))
+        lo, hi = (float(self._t.min()), float(self._t.max())) if self._t.size else (-1e9, 1e9)
+        self.setRange(lo, hi)
+        self.setKeyboardTracking(False)
+
+    def stepBy(self, steps: int):
+        if self._t.size < 2:
+            return super().stepBy(steps)
+        i = int(np.argmin(np.abs(self._t - self.value())))
+        on_grid = abs(self._t[i] - self.value()) < 1e-9 * max(1.0, abs(self.singleStep()))
+        if not on_grid:        # first step: to the neighbouring frame in the step direction
+            i = int(np.searchsorted(self._t, self.value())) - (1 if steps < 0 else 0)
+            steps -= int(np.sign(steps))
+        i = int(np.clip(i + steps, 0, self._t.size - 1))
+        self.setValue(float(self._t[i]))
+
+
+class DurationSpinBox(QtWidgets.QDoubleSpinBox):
+    """Duration entry (e.g. a window width) whose arrow buttons step by one sampling interval."""
+
+    def __init__(self, delta_x: float, max_value: float = 1e6, decimals: int = 3, parent=None):
+        super().__init__(parent)
+        dx = abs(float(delta_x)) or 1.0
+        self.setDecimals(decimals)
+        self.setSingleStep(dx)
+        self.setRange(dx, max_value)
+        self.setKeyboardTracking(False)

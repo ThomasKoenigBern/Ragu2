@@ -10,7 +10,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 from .. import __version__
 from ..core import design as dsg
 from ..core.project import RaguError  # noqa: E402
-from ..core.project import (DATA_KINDS, GFP, MSMAPS, MSSTATS, PROCESSED, RAW, RUN, TCT, TOPO, DesignLockedError,
+from ..core.project import (DATA_KINDS, DESIGN, GFP, MSMAPS, MSSTATS, PROCESSED, RAW, RUN, TCT, TOPO, DesignLockedError,
                             Project, ms_tests)
 from . import dialogs_analysis as dla
 from . import dialogs_data as dld
@@ -90,7 +90,7 @@ class MainWindow(QtWidgets.QMainWindow):
         split.setSizes([330, 1070])
         self.setCentralWidget(split)
         self._build_menu()
-        self.statusBar().showMessage("Start with Data \u2192 Import \u2192 Import data... or File \u2192 Load... "
+        self.statusBar().showMessage("Start with Data \u2192 Import \u2192 Import Data... or File \u2192 Open... "
                                      "Double-click a node to show its results, right-click for more options; "
                                      "F1 for help.")
         self._attach_project(self.prj)
@@ -112,54 +112,55 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_menu(self):
         mb = self.menuBar()
         m = mb.addMenu("&File")
-        self.a_save = self._act(m, "&Save", self.save, QtGui.QKeySequence.Save)
-        self._act(m, "Save &as...", self.save_as, QtGui.QKeySequence.SaveAs)
-        self._act(m, "&Load...", self.load, QtGui.QKeySequence.Open)
-        self.m_recent = m.addMenu("&Recent files")
+        self._act(m, "&Open...", self.load, QtGui.QKeySequence.Open)
+        self.m_recent = m.addMenu("Open &Recent")
         self.m_recent.aboutToShow.connect(self._fill_recent)
+        m.addSeparator()
+        self._act(m, "&Close", self.close_project, QtGui.QKeySequence.Close)
+        self.a_save = self._act(m, "&Save", self.save, QtGui.QKeySequence.Save)
+        self._act(m, "Save &As...", self.save_as, QtGui.QKeySequence.SaveAs)
         m.addSeparator()
         self._act(m, "E&xit", self.close, QtGui.QKeySequence.Quit)
 
         m = mb.addMenu("&Data")
         mi = m.addMenu("&Import")
-        self._act(mi, "Import &data...", self.import_data, "Ctrl+I")
-        self.a_props = self._act(mi, "Data &properties...", self.data_properties)
+        self._act(mi, "Import &Data...", self.import_data, "Ctrl+I")
+        self.a_props = self._act(mi, "Data &Properties...", self.data_properties)
         self.a_montage = self._act(mi, "&Montage...", self.montage)
         mp = m.addMenu("&Process")
         self.a_filter = self._act(mp, "&Filter...", self.filter_data)
-        self.a_baseline = self._act(mp, "&Baseline correction...", self.baseline)
+        self.a_baseline = self._act(mp, "&Baseline Correction...", self.baseline)
         self.a_info = self._act(mp, "&Info", self.processing_info)
-
-        m = mb.addMenu("D&esign")
-        self.a_within = self._act(m, "&Within design...", self.within_design)
-        self.a_between = self._act(m, "&Between design...", self.between_design)
+        self.a_design = self._act(m, "Add &Design...", self.add_design,
+                                  tip="Define within and between subject factors; creates a design node below "
+                                      "the selected data node")
 
         m = mb.addMenu("&Analyze")
-        self.a_tct = self._act(m, "Topographic &consistency...", self.tct)
-        self.a_topo = self._act(m, "&Topographic tests...", lambda: self.tests("topographic"))
-        self.a_gfp = self._act(m, "&GFP tests...", lambda: self.tests("gfp"))
+        self.a_tct = self._act(m, "Topographic &Consistency...", self.tct)
         m.addSeparator()
-        self.a_overall = self._act(m, "O&verall stats", self.overall)
-        self.a_contrast = self._act(m, "Co&ntrasts (t-maps)...", self.contrast,
+        self.a_topo = self._act(m, "&TANOVA...", lambda: self.tests("topographic"),
+                                tip="Topographic tests of main effects and interactions")
+        self.a_contrast = self._act(m, "Co&ntrasts (t-Maps)...", self.contrast,
                                     tip="t-maps and a simple TANOVA for a user-defined contrast (as Ragu's t-mapper)")
         m.addSeparator()
-        self.a_ms_ident = self._act(m, "&Identify microstate maps...", self.ms_identify)
-        self.a_ms_load = self._act(m, "&Load microstate maps...", self.ms_load)
-        self.a_ms_save = self._act(m, "Sa&ve microstate maps...", self.ms_save)
-        self.a_ms_stats = self._act(m, "Microstate &statistics...", self.ms_stats)
+        self.a_gfp = self._act(m, "&GFP Tests...", lambda: self.tests("gfp"))
+        m.addSeparator()
+        self.a_ms_ident = self._act(m, "&Identify Microstate Maps...", self.ms_identify,
+                                    tip="Identify microstate maps in the data, or load them from a file")
+        self.a_ms_stats = self._act(m, "Microstate &Statistics...", self.ms_stats)
         m.addSeparator()
         self._act(m, "&Options...", self.options, tip="Randomization runs, p threshold and random seed")
 
         m = mb.addMenu("&View")
-        self._act(m, "&Arrange all", self.arrange_all, "Ctrl+Shift+A",
+        self._act(m, "&Arrange All", self.arrange_all, "Ctrl+Shift+A",
                   "Show all displays as separate windows in the results panel")
-        self._act(m, "Show as &tabs", self.show_as_tabs, "Ctrl+Shift+T")
+        self._act(m, "Show as &Tabs", self.show_as_tabs, "Ctrl+Shift+T")
         m.addSeparator()
-        self._act(m, "&Close all", self.close_all, "Ctrl+Shift+W")
+        self._act(m, "&Close All", self.close_all, "Ctrl+Shift+W")
 
         m = mb.addMenu("&Help")
-        self._act(m, "&Help contents", self.help, QtGui.QKeySequence.HelpContents)
-        self._act(m, "Check for &updates...", self.check_updates, None,
+        self._act(m, "&Help Contents", self.help, QtGui.QKeySequence.HelpContents)
+        self._act(m, "Check for &Updates...", self.check_updates, None,
                   "Compare with the latest version on GitHub and install it")
         self._act(m, "&About Ragu2", self.about)
 
@@ -264,31 +265,29 @@ class MainWindow(QtWidgets.QMainWindow):
     def _update_actions(self):
         n = self.current()
         has = n is not None
-        for a in (self.a_props, self.a_montage, self.a_within, self.a_between):
+        for a in (self.a_props, self.a_montage):
             a.setEnabled(has)
+        self.a_design.setEnabled(has and n.is_data and not self.prj.has_design(n.id))
         data = has and n.is_data
         test_children = data and any(c.is_analysis for c in self.prj.children(n.id))
         filtered = data and any(s.get("type") == "filter" for s in self.prj.processing_steps(n.id))
         self.a_filter.setEnabled(data and not test_children and not filtered)
         self.a_baseline.setEnabled(data and not test_children)
         self.a_info.setEnabled(has)
-        design = has and (self.prj.dataset(n.id)["within"] or self.prj.dataset(n.id)["between"])
+        design = has and self.prj.has_design(n.id)
         start = self.prj.analysis_start(n.id) if has else None
         run_of = n.params.get("analysis") if has and n.kind == RUN else None
         tct_start = self.prj.analysis_start(n.parent) if has and n.kind == TCT else start
-        self.a_tct.setEnabled(has and (tct_start.is_data or tct_start.kind == TOPO)
+        self.a_tct.setEnabled(bool(design) and (tct_start.is_data or tct_start.kind == TOPO)
                               and run_of in (None, "tct", "topographic"))
         self.a_topo.setEnabled(bool(design) and has and (start.is_data or start.kind == TOPO)
                                and run_of in (None, "topographic"))
         self.a_gfp.setEnabled(bool(design) and has and (start.is_data or start.kind == GFP)
                               and run_of in (None, "gfp"))
-        self.a_overall.setEnabled(has and (n.is_test or self.prj.has_tests_below(n.id)))
-        self.a_contrast.setEnabled(has and (data or n.kind == TOPO))
+        self.a_contrast.setEnabled(bool(design) and (data or n.kind == TOPO))
         ms_node = has and (n.kind in (MSMAPS, MSSTATS) or run_of == "microstates")
-        self.a_ms_ident.setEnabled(data)
-        self.a_ms_load.setEnabled(data)
-        for a in (self.a_ms_save, self.a_ms_stats):
-            a.setEnabled(bool(ms_node))
+        self.a_ms_ident.setEnabled(bool(design) and data)
+        self.a_ms_stats.setEnabled(bool(ms_node))
 
     def _need(self, data_only=False):
         n = self.current()
@@ -424,6 +423,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self._open_view(views.TanovaView, nid, self._short(n))
         elif n.kind == TCT:
             self._open_view(views.TCTView, nid, self._short(n))
+        elif n.kind == DESIGN:
+            self._open_view(views.DesignViewer, nid, self._short(n))
         else:
             self.view_data(nid)
 
@@ -457,15 +458,16 @@ class MainWindow(QtWidgets.QMainWindow):
         nid = it.data(0, QtCore.Qt.UserRole)
         n = self.prj.node(nid)
         m = QtWidgets.QMenu(self)
-        m.addAction("Show results" if n.is_analysis else "Show data",
+        m.addAction("Show Results" if n.is_analysis else "Show Data",
                     lambda: self.open_node(nid))
-        m.addAction("View data" if n.is_data else "View data (input / residual of the test)", lambda: self.view_data(nid))
-        a = m.addAction("Explained variance (Type II / III)",
+        m.addAction("View Data" if n.is_data else "View Data (Input / Residual of the Test)", lambda: self.view_data(nid))
+        a = m.addAction("Explained Variance (Type II / III)",
                         lambda: self._open_view(views.ExpVarView, nid, "Exp. var.: " + self._short(n)))
         a.setEnabled(n.is_test)
-        if n.is_test and "overall" in n.results:
-            m.addAction("Show overall stats", lambda: self._open_view(views.OverallView, nid,
-                                                                      "Overall: " + self._short(n), [nid]))
+        if n.is_test or (n.kind == RUN and n.params.get("analysis") in ("topographic", "gfp")):
+            m.addAction("Overall Statistics", lambda: self.overall(nid))
+        a = m.addAction("Show Design...", lambda: self.show_design(nid))
+        a.setEnabled(self.prj.has_design(nid))
         m.addSeparator()
         m.addAction("Rename...", lambda: self.rename(nid))
         m.addAction("Info...", lambda: self.node_info(nid))
@@ -535,10 +537,17 @@ class MainWindow(QtWidgets.QMainWindow):
     def load(self):
         if not self._maybe_save():
             return
-        fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Load Ragu2 project",
+        fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Open Ragu2 project",
                                                       self.settings.value("last_dir", ""), "Matlab files (*.mat)")
         if fn:
             self.load_file(fn)
+
+    def close_project(self):
+        """Close the project in memory (unsaved changes are pointed out first) and start an empty one."""
+        if not self._maybe_save():
+            return
+        self._attach_project(Project())
+        self.statusBar().showMessage("Project closed", 5000)
 
     def load_file(self, fn):
         QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
@@ -584,11 +593,11 @@ class MainWindow(QtWidgets.QMainWindow):
             if not os.path.exists(fn):
                 a.setText(label + "  (missing)")
         if not files:
-            a = m.addAction("(no recent files)")
+            a = m.addAction("(No Recent Files)")
             a.setEnabled(False)
         else:
             m.addSeparator()
-            a = m.addAction("Clear list", lambda: self.settings.setValue("recent_files", []))
+            a = m.addAction("Clear List", lambda: self.settings.setValue("recent_files", []))
             a.setMenuRole(QtGui.QAction.NoRole)
         m.setToolTipsVisible(True)
 
@@ -712,51 +721,47 @@ class MainWindow(QtWidgets.QMainWindow):
         dld.InfoDialog(self, "Preprocessing", dld.processing_info_html(self.prj, nid)).exec()
 
     # ---------------------------------------------------------------- design
-    def _design_dialog(self, between):
-        n = self._need()
+    def add_design(self):
+        """Data -> Add Design: define within and between factors; creates a design node."""
+        n = self._need(True)
         if n is None:
             return
-        root = self.prj.root(n.id)
-        ds = root.dataset
-        if between:
-            dlg = dlx.FactorDesignDialog(self, ds["subjects"], ds["between"], True, ds["include"], ds["filenames"])
-            dlg.other_names = [f["name"] for f in ds["within"]]
-        else:
-            dlg = dlx.FactorDesignDialog(self, ds["conditions"], ds["within"], False)
-            dlg.other_names = [f["name"] for f in ds["between"]]
+        cur = self.prj.design_node_of(n.id)
+        if cur is not None:
+            error(self, f"{cur.name} already applies to this node; a branch of the tree has exactly one design. "
+                        "Select a node above the design to add a design in a separate branch.")
+            return
+        ds = self.prj.dataset(n.id)
+        note = (f"Define the factors of the data of <i>{n.name}</i>. A new design node is created below it; "
+                "analyses are started from the design node or from nodes below it.")
+        dlg = dlx.DesignDialog(self, ds, "Add design", note=note)
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
-        factors = dlg.result()
-        delete = False
-        tests = [d for d in self.prj.descendants(root.id) if d.is_test]
-        if tests:
-            if not ask(self, f"Changing the design invalidates {len(tests)} analysis node(s). "
-                             "Delete them and apply the new design?"):
-                return
-            delete = True
-        seed = self.prj.new_seed()
-        if between:
-            ok, _ = run_with_progress(self, "Generating permutations", self.prj.set_between_design, root.id,
-                                      factors, include=[bool(x) for x in dlg.include], seed=seed,
-                                      delete_analyses=delete)
-        else:
-            ok, _ = run_with_progress(self, "Generating permutations", self.prj.set_within_design, root.id,
-                                      factors, seed=seed, delete_analyses=delete)
-        if ok:
-            self._close_tabs_of_missing_nodes()
-            self.rebuild_tree(n.id if n.id in self.prj.nodes else root.id)
-            facs = root.dataset["between" if between else "within"]
-            odd = [f"{f['name']}: {f['perm_method']}" for f in facs if "not fully crossed" in f.get("perm_method", "")]
+        within, between, include = dlg.result()
+        ok, nid = run_with_progress(self, "Generating permutations", self.prj.add_design, n.id, within=within,
+                                    between=between, include=include, seed=self.prj.new_seed())
+        if ok and nid:
+            self.rebuild_tree(nid)
+            d = self.prj.node(nid)
+            facs = d.dataset["within"]
+            odd = [f"{f['name']}: {f['perm_method']}" for f in facs if "not fully crossed" in f["perm_method"]]
             if odd:
                 info(self, "The following factors are not fully crossed with the other within factors, so their "
                            "levels cannot be relabelled consistently; conditions are shuffled within the cells "
                            "of the other factors instead:\n\n" + "\n".join(odd))
 
-    def within_design(self):
-        self._design_dialog(False)
-
-    def between_design(self):
-        self._design_dialog(True)
+    def show_design(self, nid=None):
+        """Read-only view of the design that applies to a node."""
+        n = self.prj.node(nid) if nid is not None else self._need()
+        if n is None:
+            return
+        d = self.prj.design_node_of(n.id)
+        if d is None:
+            info(self, "No design applies to this node. Add one with Data \u2192 Add Design.")
+            return
+        note = f"Design of <i>{n.name}</i>, defined in <i>{d.name}</i> (read only)." if d.id != n.id else \
+            f"<i>{d.name}</i> (read only). To change a design, add a new one (Data \u2192 Add Design)."
+        dlx.DesignDialog(self, self.prj.dataset(n.id), d.name, read_only=True, note=note).exec()
 
     # -------------------------------------------------------------- analysis
     def options(self):
@@ -810,11 +815,16 @@ class MainWindow(QtWidgets.QMainWindow):
             else:          # select the information node; results open on double-click
                 self.rebuild_tree(self.prj.node(ids[0]).parent)
 
-    def overall(self):
-        n = self._need()
+    def overall(self, nid=None):
+        """Overall statistics of a test node, or of all tests of a TANOVA / GFP information node."""
+        n = self.prj.node(nid) if nid is not None else self._need()
         if n is None:
             return
-        ok, ids = guarded(self, self.prj.compute_overall_stats, n.id)
+        if n.is_test and "overall" in n.results:
+            ids = [n.id]
+            ok = True
+        else:
+            ok, ids = guarded(self, self.prj.compute_overall_stats, n.id)
         if ok:
             self._open_view(views.OverallView, n.id, "Overall: " + self._short(n), ids, replace=True)
 
@@ -846,6 +856,9 @@ class MainWindow(QtWidgets.QMainWindow):
         dlg = dlm.IdentifyMSDialog(self, self.prj, n.id)
         if dlg.exec() != QtWidgets.QDialog.Accepted:
             return
+        if dlg.load_file():
+            self.ms_load(n, dlg.load_file(), dlg.smooth.values())
+            return
         v = dlg.values()
         seed = self.prj.new_seed()
         ok, nid = run_with_progress(self, "Identifying microstate maps", self.prj.identify_microstates, n.id,
@@ -861,15 +874,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rebuild_tree(nid)
         self._open_view(vx.MicrostateView, nid, self._short(self.prj.node(nid)), replace=True)
 
-    def ms_load(self):
-        n = self._need(True)
-        if n is None:
-            return
-        dlg = dlm.LoadMSDialog(self, self.prj.dataset(n.id)["unit"])
-        if dlg.exec() != QtWidgets.QDialog.Accepted:
-            return
-        sm, win, bes = dlg.smooth.values()
-        ok, res = guarded(self, self.prj.load_microstate_maps, n.id, dlg.file.text().strip(), smooth=sm,
+    def ms_load(self, n, filename, smoothing):
+        """Load microstate maps from a file (chosen in the Identify Microstate Maps dialog)."""
+        sm, win, bes = smoothing
+        ok, res = guarded(self, self.prj.load_microstate_maps, n.id, filename, smooth=sm,
                           window_ms=win, besag=bes)
         if not ok:
             return
@@ -884,8 +892,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.rebuild_tree(nid)
         self._open_view(vx.MicrostateView, nid, self._short(self.prj.node(nid)), replace=True)
 
-    def ms_save(self):
-        n = self._ms_maps_node()
+    def ms_save(self, nid=None):
+        """Save the maps of a microstate maps node (called from its display)."""
+        n = self.prj.maps_node_of(nid) if nid is not None else self._ms_maps_node()
         if n is None:
             return
         fn, _ = QtWidgets.QFileDialog.getSaveFileName(self, "Save microstate maps",
@@ -910,7 +919,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if (sm, win, bes) != (prm.get("smooth", False), prm.get("window_ms", 20.0), prm.get("besag", 0.5)):
             guarded(self, self.prj.set_microstate_smoothing, n.id, sm, window_ms=win, besag=bes)
         ok, ids = run_with_progress(self, "Microstate statistics", self.prj.run_microstate_stats, n.id, terms,
-                                    k=k, window_start=ws, window_end=we, filters=flt or None)
+                                    k=k, window_start=ws, window_end=we, filters=flt or None,
+                                    **dlg.ci_values())
         if ok and ids:
             if dlg.display_all():
                 self.rebuild_tree(ids[-1])

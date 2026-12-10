@@ -25,17 +25,29 @@ from . import fileio, io_import, microstates as msa, montage as mnt, preprocess,
 FORMAT_VERSION = "1.0"
 
 RAW, PROCESSED, TOPO, GFP = "raw", "processed", "topographic_test", "gfp_test"
+DESIGN = "design"        # design node: factors of the data of its parent (passes the data on unchanged)
 MSMAPS, MSSTATS = "microstate_maps", "microstate_stats"
 TCT = "tct"
 RUN = "analysis_run"     # information node of one call of the TANOVA / GFP / microstate statistics
 RUN_TITLES = {"topographic": "TANOVA", "gfp": "GFP", "microstates": "Microstate statistics", "tct": "TCT"}
-DATA_KINDS = (RAW, PROCESSED)
+DATA_KINDS = (RAW, PROCESSED, DESIGN)
 TEST_KINDS = (TOPO, GFP)
 MS_KINDS = (MSMAPS, MSSTATS)
 
 DEFAULT_OPTIONS = {"n_runs": 5000, "normalize": False, "threshold": 0.05,
                    "window_start": None, "window_end": None, "mean_interval": False, "seed": None}
 
+
+
+def _ragu2_version() -> str:
+    try:
+        from .. import __version__
+        return str(__version__)
+    except ImportError:          # pragma: no cover - package imported in an unusual way
+        return ""
+
+
+RAGU2_VERSION = _ragu2_version()
 
 class RaguError(Exception):
     """Error with a message meant for the user."""
@@ -84,6 +96,7 @@ class Node:
         self.kind = kind
         self.parent = parent
         self.created = _now()
+        self.version = RAGU2_VERSION          # version of Ragu2 that created the node
         self.params: dict = dict(params or {})
         self.data: np.ndarray | None = None
         self.dataset: dict | None = None
@@ -106,15 +119,17 @@ class Node:
         return self.kind not in DATA_KINDS
 
     def to_dict(self) -> dict:
+        # a design node shares the data of its parent: they are not stored twice
         return {"id": self.id, "name": self.name, "kind": self.kind,
-                "parent": self.parent or "", "created": self.created,
-                "params": self.params, "data": self.data, "dataset": self.dataset,
-                "results": self.results}
+                "parent": self.parent or "", "created": self.created, "ragu2_version": self.version,
+                "params": self.params, "data": None if self.kind == DESIGN else self.data,
+                "dataset": self.dataset, "results": self.results}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Node":
         n = cls(d["id"], d["name"], d["kind"], d.get("parent") or None, d.get("params") or {})
         n.created = d.get("created", n.created)
+        n.version = str(d.get("ragu2_version") or "")
         n.data = d.get("data")
         n.dataset = d.get("dataset")
         n.results = d.get("results") or {}
@@ -129,6 +144,7 @@ class Project:
         self.log: list[str] = []
         self.modified = False
         self.filename: str | None = None
+        self.saved_with = ""          # version of Ragu2 that saved the loaded file
         self.on_log: Callable[[str], None] | None = None
         self._depth = 0
         self._residual_cache: dict[str, np.ndarray] = {}
@@ -188,8 +204,36 @@ class Project:
             n = self.nodes[n.parent]
         return n
 
+    def design_node_of(self, nid: str) -> Node | None:
+        """The design node that defines the factors of ``nid``: the node itself or its ancestor of
+        kind 'design' (a branch has at most one design; None if there is none)."""
+        for n in [self.node(nid)] + self.ancestors(nid):
+            if n.kind == DESIGN:
+                return n
+        return None
+
+    def has_design(self, nid: str) -> bool:
+        return self.design_node_of(nid) is not None
+
     def dataset(self, nid: str) -> dict:
-        return self.root(nid).dataset
+        """The data set of a node: subjects, conditions, time axis and montage of the imported data,
+        and the factors (within, between, include) of the design node that applies to the node
+        (none above a design node)."""
+        root = self.root(nid)
+        out = dict(root.dataset)
+        d = self.design_node_of(nid)
+        if d is not None:
+            for key in ("within", "between", "include", "within_seed", "between_seed"):
+                out[key] = d.dataset[key]
+        else:
+            out["within"], out["between"] = [], []
+            out["include"] = np.ones(root.data.shape[0], bool)
+        return out
+
+    def _require_design(self, nid: str):
+        if not self.has_design(nid):
+            raise RaguError("Analyses need a design: add one with Data \u2192 Add Design (add_design) and "
+                            "start the analysis from the design node or a node below it.")
 
     def times(self, nid: str) -> np.ndarray:
         ds = self.dataset(nid)
@@ -349,7 +393,7 @@ class Project:
         """Define the time axis: sampling interval and latency of the first frame."""
         if not sampling_interval or sampling_interval <= 0:
             raise RaguError("The sampling interval must be positive.")
-        ds = self.dataset(node)
+        ds = self.root(node).dataset
         ds["delta_x"], ds["onset"], ds["unit"] = float(sampling_interval), float(onset), str(unit)
         self._log("set_data_properties", self.root(node).id, sampling_interval=float(sampling_interval),
                   onset=float(onset), unit=str(unit))
@@ -378,7 +422,7 @@ class Project:
         if len(m["labels"]) != E:
             raise RaguError(f"Channel number mismatch: montage has {len(m['labels'])} channels, "
                             f"the data {E}.")
-        self.dataset(node)["montage"] = m
+        self.root(node).dataset["montage"] = m
 
     # ----------------------------------------------------------- processing
     def _check_processable(self, nid: str):
@@ -444,7 +488,7 @@ class Project:
         return nid
 
     # --------------------------------------------------------------- design
-    def _check_factor_names(self, ds, within, between):
+    def _check_factor_names(self, _ds, within, between):
         names = [f["name"] for f in within] + [f["name"] for f in between]
         for n in names:
             if not str(n).strip():
@@ -453,91 +497,83 @@ class Project:
         if dup:
             raise RaguError("Factor names must be unique: " + ", ".join(sorted(dup)))
 
-    def _design_guard(self, node, delete_analyses):
-        root = self.root(node)
-        tests = [n for n in self.descendants(root.id) if n.is_test or n.kind in (MSSTATS, TCT, RUN)]
-        if tests:
-            if not delete_analyses:
-                raise DesignLockedError(f"{len(tests)} analysis node(s) depend on the current design.")
-            for t in tests:
-                if t.id in self.nodes:
-                    self._delete(t.id)
+    def add_design(self, node: str, within: Sequence[dict] = (), between: Sequence[dict] = (), include=None,
+                   seed: int | None = None, name: str | None = None, progress=None) -> str:
+        """Add a design to the data of ``node`` (raw or processed data without a design above it): a new design node
+        below it holds the within and between subject factors; analyses are started from it or from
+        nodes below it. Returns the id of the design node.
 
-    def set_within_design(self, node: str, factors: Sequence[dict], seed: int | None = None,
-                          delete_analyses: bool = False, progress=None):
-        """Define within-subject factors.
-
-        ``factors``: list of dicts with keys ``name``, ``type`` ('categorical' or
-        'continuous'), ``values`` (one per condition, nan = excluded) and
-        optionally ``labels`` ({level: label}). 10000 permutations are stored
-        per factor.
+        ``within``: factors with one value per condition; ``between``: factors with one value per
+        subject; each a dict with ``name``, ``type`` ('categorical' or 'continuous'), ``values``
+        (nan = excluded) and optionally ``labels`` ({level: label}). ``include`` (one bool per
+        subject) excludes subjects from all analyses. 10000 permutations are stored per factor;
+        the seeds of within factors are seed, seed + 1, ..., those of between factors seed + 1000 + j.
         """
+        n = self.node(node)
+        if not n.is_data:
+            raise RaguError("A design can only be added to data nodes (imported or processed data), "
+                            "not to analysis nodes.")
+        have = self.design_node_of(n.id)
+        if have is not None:
+            raise RaguError(f"{have.name} already applies to this node; a branch of the tree has exactly one "
+                            "design. Add the design to a node above it to create a separate branch.")
         root = self.root(node)
-        ds = root.dataset
-        C = root.data.shape[1]
-        S = root.data.shape[0]
-        self._check_factor_names(ds, factors, ds["between"])
-        self._design_guard(node, delete_analyses)
+        S, C = root.data.shape[:2]
+        within, between = list(within or []), list(between or [])
+        if not within and not between:
+            raise RaguError("A design needs at least one factor.")
+        self._check_factor_names(None, within, between)
         if seed is None:
             seed = self.new_seed()
-        new = []
-        for f in factors:
+        wf, bf = [], []
+        for f in within:
             vals = list(f["values"])
             if len(vals) != C:
                 raise RaguError(f"Factor {f['name']}: {len(vals)} values for {C} conditions.")
-            new.append(dsg.make_factor(f["name"], vals, f.get("type", dsg.CATEGORICAL), _labels(f)))
-        allv = [fac["values"] for fac in new]
-        for i, fac in enumerate(new):
-            fac["permutations"], fac["perm_method"] = dsg.within_permutations(allv, i, S, seed=seed + i)
-            fac["perm_scheme"] = dsg.PERM_SCHEME
-            fac["seed"] = seed + i
-            stats._progress(progress, (i + 1) / max(1, len(new)), f"Permutations for {fac['name']}")
-        ds["within"] = new
-        ds["within_seed"] = seed
-        self._residual_cache.clear()
-        self._log("set_within_design", root.id, [_factor_spec(f) for f in new], seed=seed,
-                  **({"delete_analyses": True} if delete_analyses else {}))
-
-    def set_between_design(self, node: str, factors: Sequence[dict], include=None, seed: int | None = None,
-                           delete_analyses: bool = False, progress=None):
-        """Define between-subject factors (values per subject, nan = excluded).
-
-        ``include`` (one bool per subject) excludes subjects from all analyses.
-        """
-        root = self.root(node)
-        ds = root.dataset
-        S = root.data.shape[0]
-        self._check_factor_names(ds, ds["within"], factors)
-        self._design_guard(node, delete_analyses)
-        if seed is None:
-            seed = self.new_seed()
-        new = []
-        for f in factors:
+            wf.append(dsg.make_factor(f["name"], vals, f.get("type", dsg.CATEGORICAL), _labels(f)))
+        for f in between:
             vals = list(f["values"])
             if len(vals) != S:
                 raise RaguError(f"Factor {f['name']}: {len(vals)} values for {S} subjects.")
-            new.append(dsg.make_factor(f["name"], vals, f.get("type", dsg.CATEGORICAL), _labels(f)))
-        allv = [fac["values"] for fac in new]
-        for i, fac in enumerate(new):
-            fac["permutations"], fac["perm_method"] = dsg.between_permutations(
-                allv, i, seed=seed + i, types=[x["type"] for x in new])
-            fac["perm_scheme"] = dsg.PERM_SCHEME
+            bf.append(dsg.make_factor(f["name"], vals, f.get("type", dsg.CATEGORICAL), _labels(f)))
+        inc = np.ones(S, bool) if include is None else np.asarray(include, bool)
+        if inc.size != S:
+            raise RaguError("include needs one entry per subject.")
+        nf = len(wf) + len(bf)
+        allv = [fac["values"] for fac in wf]
+        for i, fac in enumerate(wf):
+            fac["permutations"], fac["perm_method"] = dsg.within_permutations(allv, i, S, seed=seed + i)
             fac["seed"] = seed + i
-            stats._progress(progress, (i + 1) / max(1, len(new)), f"Permutations for {fac['name']}")
-        ds["between"] = new
-        ds["between_seed"] = seed
-        if include is not None:
-            inc = np.asarray(include, bool)
-            if inc.size != S:
-                raise RaguError("include needs one entry per subject.")
-            ds["include"] = inc
-        self._residual_cache.clear()
+            stats._progress(progress, (i + 1) / nf, f"Permutations for {fac['name']}")
+        allv = [fac["values"] for fac in bf]
+        for i, fac in enumerate(bf):
+            fac["permutations"], fac["perm_method"] = dsg.between_permutations(
+                allv, i, seed=seed + 1000 + i, types=[x["type"] for x in bf])
+            fac["seed"] = seed + 1000 + i
+            stats._progress(progress, (len(wf) + i + 1) / nf, f"Permutations for {fac['name']}")
+        nid = self._new_id()
+        names = [f["name"] for f in wf] + [f["name"] for f in bf]
+        d = Node(nid, name or "Design (" + " \u00d7 ".join(names) + ")", DESIGN, n.id, {"seed": seed})
+        d.dataset = {"within": wf, "between": bf, "include": inc, "within_seed": seed,
+                     "between_seed": seed + 1000}
+        d.data = self.data_node_of(n.id).data          # shared, not copied
+        self.nodes[nid] = d
         kw = {"seed": seed}
         if include is not None:
-            kw["include"] = [bool(x) for x in ds["include"]]
-        if delete_analyses:
-            kw["delete_analyses"] = True
-        self._log("set_between_design", root.id, [_factor_spec(f) for f in new], **kw)
+            kw["include"] = [bool(x) for x in inc]
+        if name:
+            kw["name"] = name
+        self._log("add_design", n.id, within=[_factor_spec(f) for f in wf], between=[_factor_spec(f) for f in bf],
+                  **kw)
+        return nid
+
+    def set_within_design(self, *args, **kwargs):
+        raise RaguError("set_within_design was replaced by add_design(node, within=..., between=...), which "
+                        "creates a design node.")
+
+    def set_between_design(self, *args, **kwargs):
+        raise RaguError("set_between_design was replaced by add_design(node, within=..., between=...), which "
+                        "creates a design node.")
 
     # -------------------------------------------------------------- options
     def set_options(self, n_runs: int | None = None, normalize: bool | None = None,
@@ -671,22 +707,21 @@ class Project:
             return np.stack([np.nanmean(data[:, np.asarray(c, int)], axis=1) for c in cells], axis=1)
 
     def run_tct(self, node: str, between: Sequence[str] = (), within: Sequence[str] | None = None,
-                seed: int | None = None, group_by: str | None = None, name: str | None = None,
+                seed: int | None = None, name: str | None = None,
                 progress=None, window_start="options", window_end="options",
                 mean_interval: bool | None = None) -> str:
         """Topographic consistency test of every stratum; the results go to a new TCT node below
         a new information node ("TCT").
 
         On a data node the test uses its data; on a topographic test node it uses the
-        residual after that test. See ``tct_strata`` for ``between`` and ``within``
-        (``group_by`` is the single-factor form of ``between`` of earlier versions). The
+        residual after that test. See ``tct_strata`` for ``between`` and ``within``. The
         window (None = start / end of the epoch) and the averaging across it default to the
         options. Returns the id of the TCT node.
         """
         n = self.analysis_start(node)
         if not (n.is_data or n.kind == TOPO):
             raise RaguError("The TCT is computed on data nodes or on the residuals of topographic test nodes.")
-        between = list(between or ([group_by] if group_by else []))
+        between = list(between or [])
         within = None if within is None else list(within)
         groups, glabels, cells, clabels = self.tct_strata(n.id, between, within)
         data = self.tct_cell_data(self.residual(n.id), cells)
@@ -786,13 +821,6 @@ class Project:
     def _setup_for(self, nid, Y, need_perms=True):
         n = self.node(nid)
         ds = self.dataset(nid)
-        if need_perms:
-            old = [f["name"] for f in ds["within"] + ds["between"]
-                   if f["name"] in n.params["term"] and f.get("perm_scheme") != dsg.PERM_SCHEME]
-            if old:
-                raise RaguError("The permutations of " + ", ".join(old) + " were created by an earlier version "
-                                "of Ragu2 that did not restrict permutations to the single factors. Please "
-                                "re-apply the design (Design menu, OK) to create new permutations.")
         try:
             return stats.setup_term(n.params["term"], ds["within"], ds["between"], ds["include"], Y,
                                     need_perms, filters=n.params.get("filter"))
@@ -1035,6 +1063,7 @@ class Project:
         subjects between the sides).
         """
         n = self.node(node)
+        self._require_design(n.id)
         if n.kind == GFP:
             raise RaguError("Contrasts need maps; GFP test nodes are not supported.")
         X = self.residual(n.id)
@@ -1049,10 +1078,37 @@ class Project:
             res = stats.contrast(X, ds, times, pos, neg, start, end, normalize, group_by, n_runs, seed)
         except ValueError as e:
             raise RaguError(str(e)) from e
+        if n.is_test:
+            res.update(self.contrast_removed(n.id, res["weights"]))
+            if res["remaining"] < 1e-6:
+                raise RaguError("This contrast has been removed by the preceding tests ("
+                                + ", ".join(res["residual_of"]) + "): it lies entirely within the effects they "
+                                "took out of the data, so it is zero in the residual. Compute it on the design "
+                                "node or on a test node before these effects were removed.")
         if log:
             self._log("compute_contrast", n.id, pos=pos, neg=neg, start=start, end=end, normalize=normalize,
                       group_by=group_by, n_runs=n_runs, seed=seed)
         return res
+
+    def contrast_removed(self, nid: str, weights) -> dict:
+        """How much of a contrast survives the tests of the chain ending at the test node ``nid``.
+
+        A contrast is a weighted sum of the observations (subjects x conditions). Its value on the
+        residual is the weighted sum of the residual, i.e. the contrast applied to the data after
+        projecting its weights through the removed effect spaces (in reverse order). Returns
+        {"residual_of": names of the tests, "remaining": norm of the projected weights / norm of the
+        weights (0: removed completely, 1: untouched by the removed effects)}."""
+        chain = self.test_chain(nid)
+        w = np.asarray(weights, float)
+        if not chain or not np.any(w):
+            return {"residual_of": [], "remaining": 1.0}
+        Y0 = self._test_input(chain[0].id)
+        v = w[:, :, None].copy()
+        for t in reversed(chain):
+            st = self._setup_for(t.id, Y0, need_perms=False)
+            v = v - stats.term_fitted(v, st)
+        return {"residual_of": [t.name for t in chain],
+                "remaining": float(np.linalg.norm(v) / np.linalg.norm(w))}
 
     # -------------------------------------------------------- microstates
     def _ms(self, node):
@@ -1097,6 +1153,7 @@ class Project:
         the options; None = start / end of the epoch); optionally cross-validates the number of maps (Ragu). The maps are
         stored in a new child node of the data node; returns its id."""
         n = self.node(node)
+        self._require_design(n.id)
         if not n.is_data:
             raise RaguError("Microstate maps are computed on data nodes.")
         ds = self.dataset(node)
@@ -1175,6 +1232,7 @@ class Project:
         Channel labels are checked against the montage (maps are reordered if the labels come
         in another order). Returns (node id, list of warnings)."""
         n = self.node(node)
+        self._require_design(n.id)
         if not n.is_data:
             raise RaguError("Microstate maps are loaded for data nodes.")
         ds = self.dataset(node)
@@ -1223,14 +1281,17 @@ class Project:
         return nid, warnings
 
     def run_microstate_stats(self, node: str, terms, k: int | None = None, window_start="options",
-                             window_end="options", progress=None, filters=None) -> list[str]:
+                             window_end="options", progress=None, filters=None, ci_samples: int = 0,
+                             ci_level: float = 0.95, ci_seed: int | None = None) -> list[str]:
         """Randomization statistics of microstate features for one or several effects.
 
         ``node``: a microstate maps node. ``terms``: list of factor combinations. The window
         defaults to the analysis window of the options (None = start / end of the epoch).
         ``filters``: restrict the statistics to levels of factors (factors of an effect keep at least two
-        levels, see ``run_tests``). Every effect gets its own node, in a cascade below an information node;
-        returns their ids."""
+        levels, see ``run_tests``). ``ci_samples`` > 0: bootstrap confidence intervals (level
+        ``ci_level``) of the features of every cell from that many bootstrap samples (see
+        microstates.bootstrap_ci; ``ci_seed`` defaults to the seed of the options). Every effect gets its
+        own node, in a cascade below an information node; returns their ids."""
         n, ms = self._ms(node)
         ds = self.dataset(n.id)
         data = self.data_node_of(n.id).data
@@ -1253,16 +1314,16 @@ class Project:
         except ValueError as e:
             raise RaguError(str(e)) from e
         times = self.times(n.id)
-        for term in terms:
-            old = [f["name"] for f in ds["within"] + ds["between"]
-                   if f["name"] in term and f.get("perm_scheme") != dsg.PERM_SCHEME]
-            if old:
-                raise RaguError("The permutations of " + ", ".join(old) + " were created by an earlier version "
-                                "of Ragu2; please re-apply the design.")
         tests = []
+        ci_samples = int(ci_samples or 0)
+        if ci_samples:
+            if not 0.5 <= float(ci_level) < 1:
+                raise RaguError("The confidence level must be between 0.5 and 1 (e.g. 0.95).")
+            ci_seed = self.new_seed() if ci_seed is None else int(ci_seed)
+        share = 0.5 if ci_samples else 1.0      # part of the progress bar used by the randomization
         for i, term in enumerate(terms):
             def prog(frac, msg, i=i, term=term):
-                return True if progress is None else progress((i + frac) / len(terms),
+                return True if progress is None else progress((i + share * frac) / len(terms),
                                                               f"{dsg.term_label(term)}: {msg}")
             try:
                 res = msa.run_stats(data, list(term), ds["within"], ds["between"], ds["include"], maps, f0,
@@ -1274,6 +1335,17 @@ class Project:
                         "threshold": o["threshold"], "frames": [f0, f1],
                         "window": [float(times[f0]), float(times[f1])], "smooth": prm.get("smooth", False),
                         "b_frames": prm.get("b_frames", 3), "besag": prm.get("besag", 0.5)})
+            if ci_samples:
+                def prog_ci(frac, msg, i=i, term=term):
+                    return True if progress is None else progress(
+                        (i + share + (1 - share) * frac) / len(terms), f"{dsg.term_label(term)}: {msg}")
+                try:
+                    res["ci"] = msa.bootstrap_ci(data, list(term), ds["within"], ds["between"], ds["include"],
+                                                 maps, f0, f1, times, ci_samples, float(ci_level),
+                                                 prm.get("smooth", False), prm.get("b_frames", 3),
+                                                 prm.get("besag", 0.5), ci_seed + i, flt, prog_ci)
+                except ValueError as e:
+                    raise RaguError(f"{dsg.term_label(term)}: {e}") from e
             tests.append(res)
         created = []
         run = self._new_run_node(n.id, "microstates", {
@@ -1282,6 +1354,8 @@ class Project:
             "window": [float(times[f0]), float(times[f1])], "frames": [f0, f1],
             "smooth": prm.get("smooth", False), "b_frames": prm.get("b_frames", 3),
             "besag": prm.get("besag", 0.5), "window_ms": prm.get("window_ms", 20.0),
+            "ci_samples": ci_samples, "ci_level": float(ci_level) if ci_samples else None,
+            "ci_seed": ci_seed if ci_samples else None,
             "start": n.id, "start_name": n.name})
         parent = run.id
         for term, res in zip(terms, tests):     # a cascade in the order of the effects
@@ -1294,6 +1368,8 @@ class Project:
             created.append(nid)
             parent = nid
         kw = {"filters": {f["factor"]: f["levels"] for f in flt}} if flt else {}
+        if ci_samples:
+            kw.update(ci_samples=ci_samples, ci_level=float(ci_level), ci_seed=ci_seed)
         self._log("run_microstate_stats", n.id, terms, k=k, window_start=ws, window_end=we, **kw)
         return created
 
@@ -1316,8 +1392,13 @@ class Project:
         self._residual_cache.pop(nid, None)
 
     # ----------------------------------------------------------- file i/o
+    def _link_design_data(self):
+        """Design nodes share the data of their parent (not stored in the file)."""
+        for n in sorted((n for n in self.nodes.values() if n.kind == DESIGN), key=lambda n: len(self.ancestors(n.id))):
+            n.data = self.data_node_of(n.parent).data
+
     def save(self, filename: str):
-        payload = {"format": "Ragu2", "version": FORMAT_VERSION, "saved": _now(),
+        payload = {"format": "Ragu2", "version": FORMAT_VERSION, "ragu2_version": RAGU2_VERSION, "saved": _now(),
                    "counter": self.counter, "options": self.options, "log": self.log,
                    "nodes": [n.to_dict() for n in self.nodes.values()]}
         fileio.save_mat(filename, payload)
@@ -1333,80 +1414,14 @@ class Project:
         p.counter = int(d.get("counter", 0))
         p.options.update(d.get("options") or {})
         p.log = list(d.get("log") or [])
+        p.saved_with = str(d.get("ragu2_version") or "")    # version of Ragu2 that saved the file
         for nd in d.get("nodes") or []:
             n = Node.from_dict(nd)
             p.nodes[n.id] = n
-        p._migrate_microstates()
+        p._link_design_data()
         p.filename = filename
         p.modified = False
         return p
-
-
-def _migrate_ms(self):
-    """Projects of an earlier version kept microstate and TCT results inside the data node."""
-    for n in list(self.nodes.values()):
-        if (n.is_data or n.kind == TOPO) and "tct" in n.results:
-            r = n.results.pop("tct")
-            S, C = self.root(n.id).data.shape[:2]
-            r.setdefault("cell_labels", list(self.dataset(n.id)["conditions"]))
-            r.setdefault("cell_members", [np.array([c], np.int64) for c in range(C)])
-            between = [r["group_by"]] if r.get("group_by") else []
-            r.setdefault("between", between)
-            r.setdefault("within", "conditions")
-            nid = self._new_id()
-            tn = Node(nid, "TCT: " + tct_strata_label(between, None), TCT, n.id,
-                      {"between": between, "within": "conditions", "seed": r.get("seed")})
-            tn.results = r
-            self.nodes[nid] = tn
-    for n in list(self.nodes.values()):
-        if n.is_data and "microstates" in n.results:
-            ms = n.results.pop("microstates")
-            if not ms.get("map_sets"):
-                continue
-            stats_runs = ms.pop("stats", []) or []
-            mid = self._new_ms_node(n.id, "Microstate maps", dict(ms.get("params") or {}), ms)
-            for r in stats_runs:
-                sid = self._new_id()
-                sn = Node(sid, f"Microstate stats: {dsg.term_label(r.get('term', []))} (k = {r.get('k')})",
-                          MSSTATS, mid, {"terms": [list(r.get("term", []))], "k": r.get("k")})
-                sn.results = {"tests": [r], "maps": r.get("maps"), "k": r.get("k")}
-                self.nodes[sid] = sn
-    for n in self.nodes.values():
-        # statistics nodes of an earlier version held a single test
-        if n.kind == MSSTATS and "tests" not in n.results:
-            r = n.results
-            n.results = {"tests": [r], "maps": r.get("maps"), "k": r.get("k")}
-            n.params["terms"] = [list(r.get("term", []))]
-    for n in list(self.nodes.values()):
-        # statistics nodes of an earlier version held several effects: the node becomes the
-        # information node, the effects a cascade of statistics nodes below it
-        if n.kind == MSSTATS and len(n.results.get("tests", [])) > 1:
-            tests = list(n.results["tests"])
-            r0 = tests[0]
-            kids = self.children(n.id)
-            flt = dsg.normalize_filters(r0.get("filter"))
-            n.kind = RUN
-            n.name = RUN_TITLES["microstates"]
-            n.params = {"analysis": "microstates", "terms": [list(t.get("term", [])) for t in tests],
-                        "filter": flt, "filter_text": self.filter_description(n.id, flt), "sequential": True,
-                        "n_runs": r0.get("n_runs"), "threshold": r0.get("threshold"), "k": r0.get("k"),
-                        "window": r0.get("window"), "frames": r0.get("frames"), "smooth": r0.get("smooth"),
-                        "b_frames": r0.get("b_frames"), "besag": r0.get("besag")}
-            n.results = {}
-            parent = n.id
-            for r in tests:
-                sid = self._new_id()
-                sn = Node(sid, dsg.term_label(r.get("term", [])), MSSTATS, parent,
-                          {"terms": [list(r.get("term", []))], "k": r.get("k"), "filter": flt,
-                           "n_runs": r.get("n_runs"), "window": r.get("window"), "frames": r.get("frames")})
-                sn.results = {"tests": [r], "maps": r.get("maps"), "k": r.get("k")}
-                self.nodes[sid] = sn
-                parent = sid
-            for c in kids:
-                c.parent = parent
-
-
-Project._migrate_microstates = _migrate_ms
 
 
 def tct_strata_label(between, within) -> str:

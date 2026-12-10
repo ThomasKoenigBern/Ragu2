@@ -557,17 +557,22 @@ def contrast(X, ds, times, pos, neg, start, end, normalize, group_by, n_runs, se
         m = D[:, cs].mean(axis=(1, 2))
         if bl:
             m = m - D[:, bl].mean(axis=(1, 2))
-        return idx, m, cs, bl
+        w = np.zeros((S, C))                  # weights of the side's mean in subjects x conditions
+        w[np.ix_(idx, cs)] = 1.0 / (idx.size * len(cs))
+        if bl:
+            w[np.ix_(idx, bl)] -= 1.0 / (idx.size * len(bl))
+        return idx, m, cs, bl, w
 
-    ip, P, cp, bp = side(pos, "positive")
-    ineg, N, cn, bn = side(neg, "negative")
+    ip, P, cp, bp, wp = side(pos, "positive")
+    ineg, N, cn, bn, wn = side(neg, "negative")
     paired = np.array_equal(ip, ineg)
     if not paired and np.intersect1d(ip, ineg).size > 0:
         raise ValueError("The two sides share some but not all subjects; use identical subject sets (paired "
                          "contrast) or disjoint ones (unpaired contrast).")
     res = {"mean_pos": P.mean(axis=0), "mean_neg": N.mean(axis=0), "t_pos": tvalue(P)[0],
            "t_neg": tvalue(N)[0], "paired": bool(paired), "n_pos": int(ip.size), "n_neg": int(ineg.size),
-           "window": [float(times[f0]), float(times[f1])], "normalized": bool(normalize)}
+           "window": [float(times[f0]), float(times[f1])], "normalized": bool(normalize),
+           "weights": wp - wn}
     if paired and sorted(cp) == sorted(cn) and sorted(bp) == sorted(bn):
         raise ValueError("Both sides are identical; there is no contrast.")
     if paired:

@@ -1,4 +1,4 @@
-"""Within- and between-subject design dialogs."""
+"""Design dialog: within and between subject factors in two tabs."""
 from __future__ import annotations
 
 import itertools
@@ -13,12 +13,15 @@ from .common import error, fmt_num, ok_cancel, parse_float
 TYPE_NAMES = {dsg.CATEGORICAL: "categorical", dsg.CONTINUOUS: "continuous (rank / interval)"}
 
 
-class FactorDesignDialog(QtWidgets.QDialog):
-    """Editable unit x factor table (units = conditions or subjects)."""
+class FactorDesignPanel(QtWidgets.QWidget):
+    """Unit x factor table (units = conditions or subjects), editable or read-only."""
 
-    def __init__(self, parent, units, factors, between: bool, include=None, filenames=None):
+    def __init__(self, parent, units, factors, between: bool, include=None, filenames=None, read_only=False,
+                 other_names=None):
         super().__init__(parent)
         self.between = between
+        self.read_only = read_only
+        self._other_names = other_names or (lambda: [])
         self.units = list(units)
         self.filenames = filenames
         self.include = np.ones(len(units), bool) if include is None else np.asarray(include, bool).copy()
@@ -29,8 +32,6 @@ class FactorDesignDialog(QtWidgets.QDialog):
                                  "labels": dsg.level_label_dict(f)})
         self._updating = False
         what = "subject" if between else "condition"
-        self.setWindowTitle(f"{'Between' if between else 'Within'} subject design")
-        self.resize(1050, 680)
 
         main = QtWidgets.QHBoxLayout(self)
         # ---- left: factor list and tools
@@ -98,8 +99,16 @@ class FactorDesignDialog(QtWidgets.QDialog):
         right.addWidget(self.ctab, 1)
         self.msg = QtWidgets.QLabel()
         right.addWidget(self.msg)
-        right.addWidget(ok_cancel(self))
+        if read_only:
+            for b in self.findChildren(QtWidgets.QPushButton):
+                b.setVisible(False)
+            self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            self.ltab.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self._rebuild()
+
+    @property
+    def other_names(self):
+        return list(self._other_names())
 
     # ------------------------------------------------------------ helpers
     def _offset(self):
@@ -126,7 +135,8 @@ class FactorDesignDialog(QtWidgets.QDialog):
             self.table.setItem(i, 0, it)
             if self.between:
                 ci = QtWidgets.QTableWidgetItem()
-                ci.setFlags(QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable)
+                ci.setFlags((QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable) if self.read_only else
+                            (QtCore.Qt.ItemIsUserCheckable | QtCore.Qt.ItemIsEnabled | QtCore.Qt.ItemIsSelectable))
                 ci.setCheckState(QtCore.Qt.Checked if self.include[i] else QtCore.Qt.Unchecked)
                 self.table.setItem(i, 1, ci)
             for j, f in enumerate(self.factors):
@@ -144,7 +154,7 @@ class FactorDesignDialog(QtWidgets.QDialog):
         self.ltab.setRowCount(0)
         if 0 <= row < len(self.factors):
             f = self.factors[row]
-            self.ftype.setEnabled(True)
+            self.ftype.setEnabled(not self.read_only)
             self.ftype.setCurrentIndex(0 if f["type"] == dsg.CATEGORICAL else 1)
             if f["type"] == dsg.CATEGORICAL:
                 lv = np.unique(f["values"][~np.isnan(f["values"])])
@@ -362,12 +372,12 @@ class FactorDesignDialog(QtWidgets.QDialog):
                 self.factors.append({"name": name, "type": ftype, "values": vals, "labels": labels})
         self._rebuild()
 
-    def accept(self):
+    def check(self) -> str:
+        """Problem that prevents applying the factors ('' if none)."""
         for f in self.factors:
             if np.all(np.isnan(f["values"])):
-                error(self, f"Factor {f['name']} has no values.")
-                return
-        super().accept()
+                return f"Factor {f['name']} has no values."
+        return ""
 
     def result(self):
         out = []
@@ -551,3 +561,55 @@ class TableImportDialog(QtWidgets.QDialog):
             name = "".join(ch for ch in it.text() if ch.isprintable()).strip() or f"B{c + 1}"
             out.append((name, vals, this_type, labels))
         return out
+
+
+class DesignDialog(QtWidgets.QDialog):
+    """Within and between subject factors of a design, in two tabs.
+
+    Editable when a design is added (Data \u2192 Add Design); read-only when the design of a node is
+    shown (context menu)."""
+
+    def __init__(self, parent, ds: dict, title: str, read_only=False, note: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.resize(1080, 720)
+        lay = QtWidgets.QVBoxLayout(self)
+        if note:
+            lab = QtWidgets.QLabel(note)
+            lab.setWordWrap(True)
+            lay.addWidget(lab)
+        self.tabs = QtWidgets.QTabWidget()
+        self.within = FactorDesignPanel(self, ds["conditions"], ds["within"], False, read_only=read_only,
+                                        other_names=lambda: [f["name"] for f in self.between.factors])
+        self.between = FactorDesignPanel(self, ds["subjects"], ds["between"], True, ds["include"],
+                                         ds.get("filenames"), read_only=read_only,
+                                         other_names=lambda: [f["name"] for f in self.within.factors])
+        self.tabs.addTab(self.within, f"Within subject factors ({len(ds['within'])})" if read_only
+                         else "Within subject factors (conditions)")
+        self.tabs.addTab(self.between, f"Between subject factors ({len(ds['between'])})" if read_only
+                         else "Between subject factors (subjects)")
+        lay.addWidget(self.tabs, 1)
+        if read_only:
+            bb = QtWidgets.QDialogButtonBox(QtWidgets.QDialogButtonBox.Close)
+            bb.rejected.connect(self.reject)
+            bb.accepted.connect(self.accept)
+        else:
+            bb = ok_cancel(self)
+        lay.addWidget(bb)
+
+    def accept(self):
+        if not self.within.read_only:
+            for panel in (self.within, self.between):
+                msg = panel.check()
+                if msg:
+                    self.tabs.setCurrentWidget(panel)
+                    error(self, msg)
+                    return
+            if not self.within.factors and not self.between.factors:
+                error(self, "Define at least one within or between subject factor.")
+                return
+        super().accept()
+
+    def result(self):
+        """(within factors, between factors, include)"""
+        return self.within.result(), self.between.result(), [bool(x) for x in self.between.include]

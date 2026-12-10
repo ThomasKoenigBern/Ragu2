@@ -25,17 +25,18 @@ def make_data(seed=1, S=20, C=4, T=60, E=16):
 def prj():
     p = Project()
     nid = p.import_array(make_data(), delta_x=2, onset=-20)
-    p.set_within_design(nid, [{"name": "W1", "type": "categorical", "values": [1, 1, 2, 2]},
-                              {"name": "W2", "type": "categorical", "values": [1, 2, 1, 2]}], seed=1)
-    p.set_between_design(nid, [{"name": "G", "type": "categorical", "values": [1] * 10 + [2] * 10},
-                               {"name": "Age", "type": "continuous",
-                                "values": list(np.linspace(-1, 1, 20))}], seed=2)
+    d = p.add_design(nid, within=[{"name": "W1", "type": "categorical", "values": [1, 1, 2, 2]},
+                                  {"name": "W2", "type": "categorical", "values": [1, 2, 1, 2]}],
+                     between=[{"name": "G", "type": "categorical", "values": [1] * 10 + [2] * 10},
+                              {"name": "Age", "type": "continuous", "values": list(np.linspace(-1, 1, 20))}],
+                     seed=1)
+    assert d == "N2"
     p.set_options(n_runs=300)
     return p
 
 
 def test_effects_detected(prj):
-    ids = prj.run_tests("N1", [["W1"], ["W2"], ["G"]])
+    ids = prj.run_tests("N2", [["W1"], ["W2"], ["G"]])
     p_w1, p_w2, p_g = (prj.node(i).results["p"] for i in ids)
     assert (p_w1[20:40] < 0.01).all()
     assert (p_g[45:55] < 0.05).mean() > 0.8
@@ -43,8 +44,8 @@ def test_effects_detected(prj):
 
 
 def test_effect_size_matches_ragu_for_two_levels(prj):
-    V = prj.node("N1").data
-    nid = prj.run_tests("N1", [["W1"]])[0]
+    V = prj.node("N2").data
+    nid = prj.run_tests("N2", [["W1"]])[0]
     nb = V - V.mean(axis=(0, 1), keepdims=True)
     l1 = nb[:, [0, 1]].mean(axis=(0, 1))
     l2 = nb[:, [2, 3]].mean(axis=(0, 1))
@@ -53,7 +54,7 @@ def test_effect_size_matches_ragu_for_two_levels(prj):
 
 
 def test_residual_removes_effect(prj):
-    nid = prj.run_tests("N1", [["W1"]])[0]
+    nid = prj.run_tests("N2", [["W1"]])[0]
     R = prj.residual(nid)
     m1 = R[:, [0, 1]].mean(axis=(0, 1))
     m2 = R[:, [2, 3]].mean(axis=(0, 1))
@@ -81,7 +82,7 @@ def test_pure_term_orthogonality():
 
 
 def test_mixed_and_continuous_terms(prj):
-    ids = prj.run_tests("N1", [["W1", "G"], ["Age"], ["W1", "Age"]])
+    ids = prj.run_tests("N2", [["W1", "G"], ["Age"], ["W1", "Age"]])
     for i in ids:
         r = prj.node(i).results
         assert r["p"].shape == (60,) and np.all((r["p"] > 0) & (r["p"] <= 1))
@@ -91,43 +92,61 @@ def test_mixed_and_continuous_terms(prj):
 
 def test_mean_interval_and_gfp(prj):
     prj.set_options(window_start=20, window_end=60, mean_interval=True)
-    nid = prj.run_tests("N1", [["W1"]], domain="gfp")[0]
+    nid = prj.run_tests("N2", [["W1"]], domain="gfp")[0]
     assert prj.node(nid).results["es_dist"].shape == (300, 1)
     with pytest.raises(RaguError):
         prj.run_tests(nid, [["W2"]], domain="topographic")
 
 
 def test_overall_and_tct(prj):
-    ids = prj.run_tests("N1", [["W1"], ["W2"]])
-    prj.compute_overall_stats("N1")
+    ids = prj.run_tests("N2", [["W1"], ["W2"]])
+    prj.compute_overall_stats("N2")
     o = prj.node(ids[0]).results["overall"]
     assert o["p_global"] < 0.05 and o["critical_duration"] >= 1
-    t = prj.run_tct("N1", group_by="G", seed=3)
+    t = prj.run_tct("N2", between=["G"], seed=3)
     r = prj.node(t).results
     run = prj.node(prj.node(t).parent)
-    assert prj.node(t).kind == "tct" and run.kind == "analysis_run" and run.parent == "N1"
+    assert prj.node(t).kind == "tct" and run.kind == "analysis_run" and run.parent == "N2"
     assert run.name == "TCT" and run.params["analysis"] == "tct" and run.params["seed"] == 3
     assert r["p"].shape == (2, 4, 60)
 
 
 def test_save_load_and_script_replay(prj, tmp_path):
-    ids = prj.run_tests("N1", [["W1"], ["W1", "W2"]])
+    ids = prj.run_tests("N2", [["W1"], ["W1", "W2"]])
     fn = os.path.join(tmp_path, "p.mat")
     prj.save(fn)
     q = Project.load(fn)
     assert np.allclose(q.residual(ids[-1]), prj.residual(ids[-1]))
     assert q.log == prj.log
-    assert np.array_equal(q.dataset("N1")["within"][0]["permutations"],
-                          prj.dataset("N1")["within"][0]["permutations"])
+    assert np.array_equal(q.dataset("N2")["within"][0]["permutations"],
+                          prj.dataset("N2")["within"][0]["permutations"])
 
 
-def test_design_lock(prj):
-    prj.run_tests("N1", [["W1"]])
+def test_design_nodes(prj):
+    assert prj.node("N2").kind == "design" and prj.node("N2").name == "Design (W1 \u00d7 W2 \u00d7 G \u00d7 Age)"
+    assert prj.node("N2").data is prj.node("N1").data          # shared, not copied
+    with pytest.raises(RaguError):            # no design above the imported data
+        prj.run_tests("N1", [["W1"]])
+    assert prj.dataset("N1")["within"] == []
+    # a second design, and processing below a design keeps it
+    d2 = prj.add_design("N1", within=[{"name": "X", "type": "categorical", "values": [1, 2, 1, 2]}], seed=3)
+    f = prj.filter_data(d2, high_cut=20)
+    assert [x["name"] for x in prj.dataset(f)["within"]] == ["X"] and prj.has_design(f)
+    prj.run_tests(f, [["X"]])
+    b = prj.baseline_correct("N2", -20, 0)
+    assert [x["name"] for x in prj.dataset(b)["within"]] == ["W1", "W2"]
+    with pytest.raises(RaguError):            # one design per branch
+        prj.add_design(b, between=[{"name": "H", "type": "categorical", "values": [1, 2] * 10}], seed=4)
     with pytest.raises(RaguError):
-        prj.set_within_design("N1", [{"name": "W1", "type": "categorical", "values": [1, 2, 1, 2]}])
-    prj.set_within_design("N1", [{"name": "W1", "type": "categorical", "values": [1, 2, 1, 2]}],
-                          delete_analyses=True)
-    assert len(prj.nodes) == 1
+        prj.add_design("N2", between=[{"name": "H", "type": "categorical", "values": [1, 2] * 10}], seed=4)
+    b0 = prj.baseline_correct("N1", -20, 0)   # a design on processed data in a separate branch
+    d3 = prj.add_design(b0, between=[{"name": "H", "type": "categorical", "values": [1, 2] * 10}], seed=4)
+    assert [x["name"] for x in prj.dataset(d3)["between"]] == ["H"] and prj.dataset(d3)["within"] == []
+    ids = prj.run_tests("N2", [["W1"]])
+    with pytest.raises(RaguError):            # no design below an analysis
+        prj.add_design(ids[0], within=[{"name": "X", "type": "categorical", "values": [1, 2, 1, 2]}])
+    with pytest.raises(RaguError):
+        prj.set_within_design("N1", [])
 
 
 def test_file_import_and_processing(tmp_path):
@@ -161,11 +180,11 @@ def test_stats_helpers():
 
 
 def test_tct_on_residual(prj):
-    nid = prj.run_tests("N1", [["W1"]])[0]
+    nid = prj.run_tests("N2", [["W1"]])[0]
     t = prj.run_tct(nid, seed=1)
     assert prj.node(t).results["p"].shape == (1, 4, 60)
     assert np.allclose(prj.residual(t), prj.residual(nid))
-    g = prj.run_tests("N1", [["W1"]], domain="gfp")[0]
+    g = prj.run_tests("N2", [["W1"]], domain="gfp")[0]
     with pytest.raises(RaguError):
         prj.run_tct(g)
 
@@ -197,9 +216,9 @@ def test_channel_mat_variants(tmp_path):
 
 def test_conditional_maps_and_mds(prj):
     prj.set_options(normalize=True)
-    ids = prj.run_tests("N1", [["W1"], ["W2"], ["W1", "W2"]])
+    ids = prj.run_tests("N2", [["W1"], ["W2"], ["W1", "W2"]])
     cm, grand = prj.conditional_maps(ids[2])
-    V = prj.node("N1").data
+    V = prj.node("N2").data
     assert np.allclose(cm, np.stack([V[:, c].mean(axis=0) for c in range(4)]))   # raw cell means
     coords, axmaps = stats.classical_mds(cm[:, 30], 2)
     assert np.std(coords[:, 1]) > 0 and abs(np.corrcoef(axmaps[:, 0], axmaps[:, 1])[0, 1]) < 1e-6
@@ -209,8 +228,8 @@ def test_conditional_maps_and_mds(prj):
 
 
 def test_interaction_permutations_reachable_from_single_factors(prj):
-    ds = prj.dataset("N1")
-    st = stats.setup_term(["W1", "W2"], ds["within"], ds["between"], ds["include"], prj.node("N1").data)
+    ds = prj.dataset("N2")
+    st = stats.setup_term(["W1", "W2"], ds["within"], ds["between"], ds["include"], prj.node("N2").data)
     k = np.arange(3000)
     w1 = {tuple(x) for x in st.w_perms[0][k].reshape(-1, 4)}
     w2 = {tuple(x) for x in st.w_perms[1][k].reshape(-1, 4)}
@@ -237,9 +256,8 @@ def _ms_project():
     V -= V.mean(axis=3, keepdims=True)
     p = Project()
     n = p.import_array(V, delta_x=4)
-    p.set_within_design(n, [{"name": "Cond", "type": "categorical", "values": [1, 2]}], seed=1)
-    p.set_between_design(n, [{"name": "Age", "type": "continuous", "values": list(rng.normal(size=S))}],
-                         seed=2)
+    n = p.add_design(n, within=[{"name": "Cond", "type": "categorical", "values": [1, 2]}],
+                     between=[{"name": "Age", "type": "continuous", "values": list(rng.normal(size=S))}], seed=1)
     p.set_options(n_runs=100)
     return p, n, (a, b, c)
 
@@ -274,9 +292,9 @@ def test_microstate_identification_and_stats(tmp_path):
 
 
 def test_contrast_paired_and_unpaired(prj):
-    r = prj.compute_contrast("N1", {"conditions": ["C1"]}, {"conditions": ["C3"]}, start=20, end=58, n_runs=200)
+    r = prj.compute_contrast("N2", {"conditions": ["C1"]}, {"conditions": ["C3"]}, start=20, end=58, n_runs=200)
     assert r["paired"] and r["p_tanova"] < 0.05 and r["t"].shape == (16,)
-    r = prj.compute_contrast("N1", {"conditions": ["C1"], "groups": [1]}, {"conditions": ["C1"], "groups": [2]},
+    r = prj.compute_contrast("N2", {"conditions": ["C1"], "groups": [1]}, {"conditions": ["C1"], "groups": [2]},
                              start=70, end=88, group_by="G", n_runs=200)
     assert not r["paired"] and r["p_tanova"] < 0.05
 
@@ -297,38 +315,37 @@ def test_microstate_identification_window():
 
 
 def test_tct_stratification(prj, tmp_path):
-    t = prj.run_tct("N1", between=["G"], within=["W1"], seed=2)
+    t = prj.run_tct("N2", between=["G"], within=["W1"], seed=2)
     r = prj.node(t).results
     assert r["p"].shape == (2, 2, 60)
     assert r["cell_labels"] == ["W1=1", "W1=2"] and r["group_labels"] == ["G=1", "G=2"]
     # pooled cells are the subject-wise means of their conditions
-    X = prj.tct_cell_data(prj.node("N1").data, r["cell_members"])
-    assert np.allclose(X[:, 0], prj.node("N1").data[:, [0, 1]].mean(axis=1))
-    t2 = prj.run_tct("N1", within=[], seed=2)
+    X = prj.tct_cell_data(prj.node("N2").data, r["cell_members"])
+    assert np.allclose(X[:, 0], prj.node("N2").data[:, [0, 1]].mean(axis=1))
+    t2 = prj.run_tct("N2", within=[], seed=2)
     assert prj.node(t2).results["p"].shape == (1, 1, 60)
     with pytest.raises(RaguError):
-        prj.filter_data("N1", high_cut=20)
+        prj.filter_data("N2", high_cut=20)
     fn = os.path.join(tmp_path, "t.mat")
     prj.save(fn)
     q = Project.load(fn)
     assert q.node(t).kind == "tct" and q.node(t).results["cell_labels"] == ["W1=1", "W1=2"]
-    prj.set_within_design("N1", [{"name": "W1", "type": "categorical", "values": [1, 2, 1, 2]}],
-                          delete_analyses=True)
+    prj.delete_node(prj.node(t).parent)
     assert t not in prj.nodes
 
 
 def test_filtered_tests_match_subset(prj, tmp_path):
-    V = prj.node("N1").data
-    ids = prj.run_tests("N1", [["W1"], ["G"]], filters={"W2": [1]})
+    V = prj.node("N2").data
+    ids = prj.run_tests("N2", [["W1"], ["G"]], filters={"W2": [1]})
     n1 = prj.node(ids[0])
     run = prj.node(n1.parent)
     assert prj.node(ids[1]).parent == ids[0] and run.kind == "analysis_run" and "W2=1" in run.name
-    assert n1.name == "W1" and run.parent == "N1" and run.params["analysis"] == "topographic"
+    assert n1.name == "W1" and run.parent == "N2" and run.params["analysis"] == "topographic"
     # same effect size as a project that contains only the W2=1 conditions
     q = Project()
     nid = q.import_array(V[:, [0, 2]], delta_x=2, onset=-20)
-    q.set_within_design(nid, [{"name": "W1", "type": "categorical", "values": [1, 2]}], seed=1)
-    q.set_between_design(nid, [{"name": "G", "type": "categorical", "values": [1] * 10 + [2] * 10}], seed=2)
+    nid = q.add_design(nid, within=[{"name": "W1", "type": "categorical", "values": [1, 2]}],
+                       between=[{"name": "G", "type": "categorical", "values": [1] * 10 + [2] * 10}], seed=1)
     q.set_options(n_runs=300)
     qi = q.run_tests(nid, [["W1"], ["G"]])
     for a, b in zip(ids, qi):
@@ -344,7 +361,7 @@ def test_filtered_tests_match_subset(prj, tmp_path):
     with pytest.raises(RaguError):
         prj.run_tests(ids[1], [["W2"]])
     with pytest.raises(RaguError):
-        prj.run_tests("N1", [["W2"]], filters={"W2": [1]})
+        prj.run_tests("N2", [["W2"]], filters={"W2": [1]})
     prj.save(str(tmp_path / "f.mat"))
     p2 = Project.load(str(tmp_path / "f.mat"))
     assert p2.node_filter(ids[0]) == [{"factor": "W2", "levels": [1.0]}]
@@ -352,9 +369,9 @@ def test_filtered_tests_match_subset(prj, tmp_path):
 
 
 def test_between_filter_and_siblings(prj):
-    ids = prj.run_tests("N1", [["W1"], ["W2"]], domain="gfp", filters={"G": [2]}, sequential=False)
+    ids = prj.run_tests("N2", [["W1"], ["W2"]], domain="gfp", filters={"G": [2]}, sequential=False)
     run = prj.node(ids[0]).parent
-    assert [prj.node(i).parent for i in ids] == [run, run] and prj.node(run).parent == "N1"
+    assert [prj.node(i).parent for i in ids] == [run, run] and prj.node(run).parent == "N2"
     st = prj._setup_for(ids[0], prj.test_input(ids[0]), need_perms=False)
     assert list(st.subj) == list(range(10, 20))
     maps, _ = prj.conditional_maps(ids[0])
@@ -362,7 +379,7 @@ def test_between_filter_and_siblings(prj):
 
 
 def test_run_nodes_and_chains(prj):
-    ids = prj.run_tests("N1", [["W1"], ["W2"]])
+    ids = prj.run_tests("N2", [["W1"], ["W2"]])
     run = prj.node(prj.node(ids[0]).parent)
     assert run.kind == "analysis_run" and run.name == "TANOVA"
     more = prj.run_tests(ids[1], [["G"]])
@@ -371,24 +388,8 @@ def test_run_nodes_and_chains(prj):
     assert ev["type2"].shape[0] == 3
     # an analysis started on an information node starts from the node it belongs to
     again = prj.run_tests(run.id, [["G"]], domain="topographic")
-    assert prj.node(prj.node(again[0]).parent).parent == "N1"
-    assert np.allclose(prj.residual(run.id), prj.node("N1").data)
-
-
-def test_migrate_multi_effect_ms_node():
-    from ragu2.core.project import Node
-    p = Project()
-    nid = p.import_array(make_data(S=6, C=4, T=10, E=8)[:, :, :, :])
-    mid = p._new_ms_node(nid, "Microstate maps", {}, {"map_sets": [{"k": 2, "maps": np.eye(2, 8)}],
-                                                      "selected_k": 2, "params": {}})
-    old = Node("N99", "Microstate stats: A; B (k = 2)", "microstate_stats", mid)
-    old.results = {"tests": [{"term": ["A"], "k": 2, "p": np.ones((2, 6))},
-                             {"term": ["B"], "k": 2, "p": np.ones((2, 6))}], "k": 2}
-    p.nodes["N99"] = old
-    p._migrate_microstates()
-    assert p.node("N99").kind == "analysis_run"
-    kids = p.children("N99")
-    assert len(kids) == 1 and kids[0].name == "A" and p.children(kids[0].id)[0].name == "B"
+    assert prj.node(prj.node(again[0]).parent).parent == "N2"
+    assert np.allclose(prj.residual(run.id), prj.node("N2").data)
 
 
 def test_version_compare():
@@ -402,8 +403,8 @@ def test_filter_on_modelled_factor():
     def mk(V, cond, grp):
         q = Project()
         n = q.import_array(V)
-        q.set_within_design(n, [{"name": "Cond", "type": "categorical", "values": cond}], seed=1)
-        q.set_between_design(n, [{"name": "G", "type": "categorical", "values": grp}], seed=2)
+        n = q.add_design(n, within=[{"name": "Cond", "type": "categorical", "values": cond}],
+                         between=[{"name": "G", "type": "categorical", "values": grp}], seed=1)
         q.set_options(n_runs=200)
         return q, n
     p, n = mk(V, [1, 2, 3, 1, 2, 3], [1] * 4 + [2] * 4 + [3] * 4)
@@ -422,16 +423,71 @@ def test_filter_on_modelled_factor():
 
 def test_seed_option_and_explicit_window(prj):
     prj.set_options(seed=11)
-    t1 = prj.run_tct("N1", within=[])
-    t2 = prj.run_tct("N1", within=[])
+    t1 = prj.run_tct("N2", within=[])
+    t2 = prj.run_tct("N2", within=[])
     assert prj.node(t1).results["seed"] == prj.node(t2).results["seed"] == 11
     assert np.allclose(prj.node(t1).results["p"], prj.node(t2).results["p"])
     prj.set_options(seed=None)
     assert prj.options["seed"] is None
-    ids = prj.run_tests("N1", [["W1"]], window_start=0, window_end=20, mean_interval=True, normalize=True)
+    ids = prj.run_tests("N2", [["W1"]], window_start=0, window_end=20, mean_interval=True, normalize=True)
     n = prj.node(ids[0])
     assert n.params["window"] == [0.0, 20.0] and n.params["mean_interval"] and n.params["normalize"]
     assert prj.options["window_start"] is None and not prj.options["normalize"]
     assert "window_start=0" in prj.script() and "normalize=True" in prj.script()
     prj.set_notes(n.parent, "first try")
     assert prj.node(n.parent).params["notes"] == "first try"
+
+
+def test_microstate_confidence_intervals():
+    p = Project()
+    V = make_data(S=12, C=4, T=40, E=12)
+    n = p.import_array(V, delta_x=4, onset=0)
+    n = p.add_design(n, within=[{"name": "Cond", "type": "categorical", "values": [1, 1, 2, 2]}],
+                     between=[{"name": "G", "type": "categorical", "values": [1] * 6 + [2] * 6},
+                              {"name": "Age", "type": "continuous", "values": list(range(20, 32))}], seed=1)
+    p.set_options(n_runs=50)
+    m = p.identify_microstates(n, term=["Cond"], k_min=3, k_max=3, seed=1)
+    ids = p.run_microstate_stats(m, [["Cond", "G"], ["Age"]], ci_samples=200, ci_level=0.9, ci_seed=5)
+    r = p.node(ids[0]).results["tests"][0]
+    ci = r["ci"]
+    assert ci["lower"].shape == r["cell_features"].shape and ci["cell_labels"] == r["cell_labels"]
+    ok = np.isfinite(ci["lower"]) & np.isfinite(r["cell_features"])
+    assert np.all(ci["lower"][ok] <= ci["upper"][ok] + 1e-9)
+    # most observed features lie inside their interval
+    inside = (r["cell_features"] >= ci["lower"] - 1e-9) & (r["cell_features"] <= ci["upper"] + 1e-9)
+    assert inside[ok].mean() > 0.8
+    # continuous between factor: intervals of the feature of all data
+    assert p.node(ids[1]).results["tests"][0]["ci"]["lower"].shape[0] == 1
+    # reproducible with the same seed, stored in the project file
+    again = p.run_microstate_stats(m, [["Cond", "G"]], ci_samples=200, ci_level=0.9, ci_seed=5)
+    assert np.allclose(np.nan_to_num(p.node(again[0]).results["tests"][0]["ci"]["upper"]),
+                       np.nan_to_num(ci["upper"]))
+    assert "ci_samples=200" in p.script()
+
+
+def test_save_load_design_and_version(prj, tmp_path):
+    from ragu2 import __version__
+    ids = prj.run_tests("N2", [["W1"]])
+    R = prj.residual(ids[0])
+    fn = os.path.join(tmp_path, "p.mat")
+    prj.save(fn)
+    q = Project.load(fn)
+    assert q.saved_with == __version__ and all(n.version == __version__ for n in q.nodes.values())
+    assert q.node("N2").kind == "design" and np.allclose(q.node("N2").data, q.node("N1").data)
+    assert np.allclose(q.residual(ids[0]), R)
+
+
+def test_contrast_on_residuals(prj):
+    pos = {"conditions": ["C3", "C4"]}
+    neg = {"conditions": ["C1", "C2"]}          # W1 = 2 vs W1 = 1: the W1 main effect
+    r0 = prj.compute_contrast("N2", pos, neg, n_runs=50, seed=1)
+    assert "residual_of" not in r0
+    ids = prj.run_tests("N2", [["W2"], ["W1"]])
+    r1 = prj.compute_contrast(ids[0], pos, neg, n_runs=50, seed=1)   # after W2 only: W1 untouched
+    assert r1["residual_of"] == ["W2"] and r1["remaining"] > 0.999
+    with pytest.raises(RaguError, match="removed"):
+        prj.compute_contrast(ids[1], pos, neg, n_runs=50, seed=1)
+    with pytest.raises(RaguError):              # C4 - C1 = W1 + W2 effects: removed as well
+        prj.compute_contrast(ids[1], {"conditions": ["C4"]}, {"conditions": ["C1"]}, n_runs=50, seed=1)
+    part = prj.compute_contrast(ids[1], {"conditions": ["C4"]}, {"conditions": ["C2"]}, n_runs=50, seed=1)
+    assert abs(part["remaining"] - np.sqrt(0.5)) < 1e-6   # C4 - C2 = W1 + interaction: the interaction remains

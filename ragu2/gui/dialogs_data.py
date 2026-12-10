@@ -9,7 +9,7 @@ from PySide6 import QtCore, QtWidgets
 
 from ..core import io_import, montage as mnt, preprocess, stats
 from ..core import design as dsg
-from .common import MplCanvas, error, ok_cancel, parse_float, fmt_num, p_is, pfmt
+from .common import MplCanvas, error, ok_cancel, parse_float, fmt_num, p_is, pfmt, TimeSpinBox
 from .icons import KIND_LABEL
 
 
@@ -473,11 +473,8 @@ class BaselineDialog(QtWidgets.QDialog):
         self.setWindowTitle("Baseline correction")
         self.times = times
         lay = QtWidgets.QFormLayout(self)
-        self.start = QtWidgets.QDoubleSpinBox()
-        self.end = QtWidgets.QDoubleSpinBox()
-        for w in (self.start, self.end):
-            w.setRange(-1e9, 1e9)
-            w.setDecimals(3)
+        self.start = TimeSpinBox(times)
+        self.end = TimeSpinBox(times)
         self.start.setValue(float(times[0]))
         self.end.setValue(float(times[0]) if times[0] >= 0 else min(0.0, float(times[-1])))
         lay.addRow(f"Baseline start ({unit}):", self.start)
@@ -566,7 +563,8 @@ def _tct_run_html(prj, nid, title) -> str:
     else:
         cells = "combinations of " + " \u00d7 ".join(within) + " (conditions of a combination averaged per subject)"
     between = list(p.get("between") or [])
-    rows = [("Analysis", "Topographic consistency test (TCT)"), ("Started on", src), ("Created", e(n.created)),
+    rows = [("Analysis", "Topographic consistency test (TCT)"), ("Started on", src),
+            ("Created", e(n.created) + (f" with Ragu2 {e(n.version)}" if n.version else "")),
             ("Groups", (" \u00d7 ".join(between) if between else "all included subjects in one group")
              + (": " + e(", ".join(map(str, p.get("groups", [])))) if between else "")),
             ("Condition cells", e(cells)), ("Tests", f"{len(p.get('groups', [])) * len(p.get('cells', []))} "
@@ -615,7 +613,8 @@ def run_info_html(prj, nid, title=True) -> str:
     cm, sm = dsg.filter_masks(ds["within"], ds["between"], flt, S, C)
     sm &= np.asarray(ds["include"], bool)
     used = [f for t in terms for f in t]
-    rows = [("Analysis", kind), ("Started on", src), ("Created", e(n.created))]
+    rows = [("Analysis", kind), ("Started on", src),
+            ("Created", e(n.created) + (f" with Ragu2 {e(n.version)}" if n.version else ""))]
     rows.append(("Effects", "<ol>" + "".join(
         "<li>" + e(" \u00d7 ".join(f"{f} ({'w' if side.get(f) == 'within' else 'b'})" for f in t)) + "</li>"
         for t in terms) + "</ol>"))
@@ -645,6 +644,11 @@ def run_info_html(prj, nid, title=True) -> str:
         rows.append(("Number of maps", p.get("k")))
         rows.append(("Smoothing", f"half-width {p.get('b_frames')} frames, Besag factor {p.get('besag')}"
                      if p.get("smooth") else "off"))
+        if p.get("ci_samples"):
+            rows.append(("Confidence intervals", f"{100 * float(p['ci_level']):g}% bootstrap percentile intervals, "
+                         f"{int(p['ci_samples'])} samples, seed {p.get('ci_seed')}"))
+        else:
+            rows.append(("Confidence intervals", "not computed"))
     else:
         rows.append(("Averaged over the window", "yes" if p.get("mean_interval") else "no"))
         if an == "topographic":
@@ -679,7 +683,8 @@ def node_info_html(prj, nid) -> str:
     out = [f"<h2>{e(n.name)}</h2><table cellspacing=4>",
            f"<tr><td><b>Node id</b></td><td>{n.id}</td></tr>",
            f"<tr><td><b>Type</b></td><td>{e(KIND_LABEL.get(n.kind, n.kind.replace('_', ' ')))}</td></tr>",
-           f"<tr><td><b>Created</b></td><td>{e(n.created)}</td></tr>",
+           f"<tr><td><b>Created</b></td><td>{e(n.created)}"
+           f" with Ragu2 {e(n.version)}</td></tr>",
            f"<tr><td><b>Parent</b></td><td>{e(prj.node(n.parent).name) if n.parent else '-'}</td></tr>",
            f"<tr><td><b>Data</b></td><td>{S} subjects &times; {C} conditions &times; {T} time frames "
            f"&times; {E} channels</td></tr>",
@@ -699,10 +704,10 @@ def node_info_html(prj, nid) -> str:
             if f["type"] == dsg.CATEGORICAL:
                 lv = ", ".join(f"{fmt_num(a)}={e(b)}" for a, b in zip(np.ravel(f["level_values"]), f["level_labels"]))
                 out.append(f"<li><b>{e(f['name'])}</b> (categorical; levels {lv}; permutations: "
-                           f"{e(f.get('perm_method', 'unrestricted (earlier version)'))})</li>")
+                           f"{e(f['perm_method'])})</li>")
             else:
                 out.append(f"<li><b>{e(f['name'])}</b> (continuous; permutations: "
-                           f"{e(f.get('perm_method', 'unrestricted (earlier version)'))})</li>")
+                           f"{e(f['perm_method'])})</li>")
         out.append("</ul>")
     if n.kind == "analysis_run":
         out.append(run_info_html(prj, nid, title=False))

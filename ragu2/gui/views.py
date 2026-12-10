@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PySide6 import QtCore, QtWidgets
+from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core import design as dsg
 from ..core import stats
@@ -214,6 +214,8 @@ class DataViewer(BaseView):
     """Ragu's data viewer: table of datasets, mean curves of the selection, map at a latency."""
     kind = "data"
 
+    design_cells = False      # DesignViewer: table of the cells of the design instead of the datasets
+
     def __init__(self, prj, nid, parent=None, yoke=None):
         super().__init__(prj, nid, parent, yoke)
         node = self.node = prj.node(nid)
@@ -253,23 +255,26 @@ class DataViewer(BaseView):
             ll.addWidget(note)
         else:
             self.what = None
-        ll.addWidget(QtWidgets.QLabel("Select datasets to show (mean of the selection):"))
-        self.table = QtWidgets.QTableWidget(S, C)
-        self.table.setHorizontalHeaderLabels(self.ds["conditions"])
-        self.table.setVerticalHeaderLabels(self.ds["subjects"])
-        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
-        inc = np.asarray(self.ds["include"], bool)
-        for s in range(S):
-            for c in range(C):
-                fn = self.ds["filenames"][s][c] if self.ds["filenames"] else ""
-                ok = np.isfinite(self.data[s, c]).all()
-                it = QtWidgets.QTableWidgetItem("\u2713" if ok else "missing")
-                if fn:
-                    it.setToolTip(fn)
-                if not inc[s]:
-                    it.setForeground(QtCore.Qt.gray)
-                    it.setToolTip("Excluded subject")
-                self.table.setItem(s, c, it)
+        if self.design_cells:
+            self._build_design_table(ll)
+        else:
+            ll.addWidget(QtWidgets.QLabel("Select datasets to show (mean of the selection):"))
+            self.table = QtWidgets.QTableWidget(S, C)
+            self.table.setHorizontalHeaderLabels(self.ds["conditions"])
+            self.table.setVerticalHeaderLabels(self.ds["subjects"])
+            self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+            inc = np.asarray(self.ds["include"], bool)
+            for s in range(S):
+                for c in range(C):
+                    fn = self.ds["filenames"][s][c] if self.ds["filenames"] else ""
+                    ok = np.isfinite(self.data[s, c]).all()
+                    it = QtWidgets.QTableWidgetItem("\u2713" if ok else "missing")
+                    if fn:
+                        it.setToolTip(fn)
+                    if not inc[s]:
+                        it.setForeground(QtCore.Qt.gray)
+                        it.setToolTip("Excluded subject")
+                    self.table.setItem(s, c, it)
         self.table.resizeColumnsToContents()
         self.table.itemSelectionChanged.connect(self._sel_changed)
         ll.addWidget(self.table)
@@ -298,9 +303,83 @@ class DataViewer(BaseView):
         self.sel = (0, 0)
         self.mean = None
         self._install_picker(self.canvas, lambda: [self.ax], lambda: self.times, self._picked)
-        # default: first condition across all subjects
-        self.table.setRangeSelected(QtWidgets.QTableWidgetSelectionRange(0, 0, S - 1, 0), True)
+        # default: first condition across all subjects (design: the first cell)
+        r0, r1 = (self.hrows, self.hrows) if self.design_cells else (0, S - 1)
+        self.table.setRangeSelected(QtWidgets.QTableWidgetSelectionRange(r0, 0, r1, 0), True)
         self._yoke_connect()
+
+    def _build_design_table(self, ll):
+        """Cells of the design: groups (combinations of the categorical between factors) in rows,
+        conditions cells (combinations of the within factors) in columns."""
+        ds = self.ds
+        cat_b = [f["name"] for f in ds["between"] if f["type"] == dsg.CATEGORICAL]
+        w = [f["name"] for f in ds["within"] if f["type"] == dsg.CATEGORICAL]
+        self.groups, glab, self.cells, clab = self.prj.tct_strata(self.nid, cat_b, w)
+        skipped = [f["name"] for f in ds["within"] + ds["between"] if f["type"] != dsg.CATEGORICAL]
+        txt = "Select cells of the design to show (mean across the subjects of every selected cell, averaged " \
+              "over the selected cells):"
+        lab = QtWidgets.QLabel(txt)
+        lab.setWordWrap(True)
+        ll.addWidget(lab)
+        if skipped:
+            ll.addWidget(QtWidgets.QLabel("<small>Continuous factors (" + ", ".join(skipped)
+                                          + ") do not define cells.</small>"))
+        # header rows: one per within factor (factor name in the row header, level labels in the columns,
+        # merged across the columns that share the level and the levels of the factors above)
+        parts = [[p.split("=", 1) for p in c.split(" | ")] for c in clab] if w else [[("Conditions", c)] for c in clab]
+        fnames = [p[0] for p in parts[0]]
+        self.hrows = H = len(fnames)
+        self.table = QtWidgets.QTableWidget(H + len(self.groups), len(self.cells))
+        self.table.horizontalHeader().hide()
+        self.table.setVerticalHeaderLabels(fnames + [g.replace(" | ", "\n") for g in glab])
+        self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
+        hbg = self.palette().color(QtGui.QPalette.Button)
+        for h in range(H):
+            c = 0
+            while c < len(self.cells):
+                c1 = c
+                key = [p[1] for p in parts[c][:h + 1]]
+                while c1 + 1 < len(self.cells) and [p[1] for p in parts[c1 + 1][:h + 1]] == key:
+                    c1 += 1
+                it = QtWidgets.QTableWidgetItem(key[-1])
+                it.setFlags(QtCore.Qt.ItemIsEnabled)
+                it.setTextAlignment(QtCore.Qt.AlignCenter)
+                it.setBackground(hbg)
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+                it.setToolTip("Click to select all cells below")
+                self.table.setItem(h, c, it)
+                if c1 > c:
+                    self.table.setSpan(h, c, 1, c1 - c + 1)
+                c = c1 + 1
+        self.table.cellClicked.connect(self._header_clicked)
+        for g, members in enumerate(self.groups):
+            for c, conds in enumerate(self.cells):
+                ok = np.isfinite(self.data[np.ix_(members, conds)]).all(axis=(2, 3))
+                n = int(ok.any(axis=1).sum())
+                it = QtWidgets.QTableWidgetItem(f"n = {n}")
+                it.setToolTip(f"{n} subjects, conditions: " + ", ".join(ds["conditions"][i] for i in conds))
+                it.setTextAlignment(QtCore.Qt.AlignCenter)
+                self.table.setItem(H + g, c, it)
+        self.table.resizeRowsToContents()
+
+    def _header_clicked(self, r, c):
+        """Click on a level in a header row: select the cells of the design below it."""
+        if r >= self.hrows:
+            return
+        span = self.table.columnSpan(r, c)
+        self.table.clearSelection()
+        self.table.setRangeSelected(QtWidgets.QTableWidgetSelectionRange(
+            self.hrows, c, self.table.rowCount() - 1, c + span - 1), True)
+
+    def _cell_mean(self, g, c):
+        import warnings
+        X = self.data[np.ix_(self.groups[g], self.cells[c])]
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            m = np.nanmean(np.nanmean(X, axis=1), axis=0)
+        return m if np.isfinite(m).all() else None
 
     def _what_changed(self, idx):
         if idx == 0:
@@ -314,7 +393,11 @@ class DataViewer(BaseView):
 
     def _sel_changed(self):
         cells = {(i.row(), i.column()) for i in self.table.selectedItems()}
-        arr = [self.data[s, c] for s, c in cells if np.isfinite(self.data[s, c]).all()]
+        if self.design_cells:
+            arr = [m for m in (self._cell_mean(g - self.hrows, c) for g, c in cells if g >= self.hrows)
+                   if m is not None]
+        else:
+            arr = [self.data[s, c] for s, c in cells if np.isfinite(self.data[s, c]).all()]
         self.mean = np.mean(arr, axis=0) if arr else None
         self._draw()
 
@@ -354,7 +437,7 @@ class DataViewer(BaseView):
         ax.set_xlim(self.times[0], self.times[-1])
         ax.set_ylim(-1.05 * self.maxv, 1.05 * self.maxv) if not self.is_gfp else ax.set_ylim(0, 1.05 * self.maxv)
         ax.set_xlabel(self.unit)
-        ttl = "Mean of the selected datasets"
+        ttl = "Mean of the selected design cells" if self.design_cells else "Mean of the selected datasets"
         if self.what is not None:
             ttl += " – " + ("input of the test", "residual after the test", "removed effect")[self.what.currentIndex()]
         ax.set_title(ttl, fontsize=10)
@@ -368,6 +451,12 @@ class DataViewer(BaseView):
             self.axm.axis("off")
         self.info.setText(("Latency " if i0 == i1 else "Interval ") + span)
         self.canvas.draw_idle()
+
+
+class DesignViewer(DataViewer):
+    """Viewer of a design node: as the data viewer, with the cells of the design instead of the datasets."""
+    kind = "design"
+    design_cells = True
 
 
 # ---------------------------------------------------------------------------
@@ -704,9 +793,10 @@ def draw_mds(ax, eff, mont, labels, zoom=1.0, big=False):
     fonts, markers and axis maps (for the separate MDS view)."""
     fs = 11 if big else 7
     n = eff.shape[0]
-    ax.set_title("MDS of the conditional mean maps", fontsize=13 if big else 10)
+    title = "MDS of the conditional mean maps"
     if n < 2 or not np.isfinite(eff).all() or np.allclose(eff - eff.mean(axis=0), 0):
         ax.axis("off")
+        ax.set_title(title, fontsize=13 if big else 10)
         ax.text(0.5, 0.5, "MDS needs two or more cells", ha="center", va="center", transform=ax.transAxes)
         return
     nd = 2 if n > 2 else 1
@@ -717,32 +807,124 @@ def draw_mds(ax, eff, mont, labels, zoom=1.0, big=False):
     ax.axhline(0, color="0.6", lw=0.8)
     ax.axvline(0, color="0.6", lw=0.8)
     dims, keys = hdr.dims_keys(labels)
-    short = len(dims) > 1 or (dims and dims[0])
-    names = ["/".join(str(l) for l in kk) for kk in keys] if short else list(labels)
-    for k in range(n):
-        ax.plot(coords[k, 0], coords[k, 1], "o", color=COLORS[k % len(COLORS)], ms=10 if big else 7)
-        ax.annotate(names[k], (coords[k, 0], coords[k, 1]), fontsize=fs, xytext=(5, 5),
-                    textcoords="offset points", color=COLORS[k % len(COLORS)])
-    if short:
-        ax.text(0.01, 0.99, "Labels: " + " / ".join(hdr.factor_name(d) for d in dims), transform=ax.transAxes,
-                ha="left", va="top", fontsize=fs, fontweight="bold")
+    _mds_points(ax, coords, dims, keys, labels, big, fs)
     ax.set_xlim(-mx, mx)
     ax.set_ylim(-mx, mx)
     ax.set_aspect("equal", adjustable="box")
     ax.tick_params(labelsize=fs)
-    ax.set_xlabel("Dimension 1", fontsize=fs + 1)
-    ax.set_ylabel("Dimension 2" if nd == 2 else "", fontsize=fs + 1)
     if nd == 1:
         ax.set_yticks([])
+    # the maps at the ends of the MDS axes lie outside the plot, which is shrunk to make room for them
+    s = MDS_MAP_SIZE
+    top = 1.02
     if mont is not None:
-        spots = [((0.0, 0.42), -axmaps[:, 0]), ((0.82, 0.42), axmaps[:, 0])]
+        g_lb, g_rt = 0.075, 0.025          # gaps: left / bottom leave room for the tick labels
+        spots = [((-g_lb - s, 0.5 - s / 2), -axmaps[:, 0]), ((1 + g_rt, 0.5 - s / 2), axmaps[:, 0])]
         if nd == 2:
-            spots += [((0.41, 0.0), -axmaps[:, 1]), ((0.41, 0.82), axmaps[:, 1])]
+            spots += [((0.5 - s / 2, -g_lb - s), -axmaps[:, 1]), ((0.5 - s / 2, 1 + g_rt), axmaps[:, 1])]
+            top = 1 + g_rt + s + 0.02
         for (x, y), m in spots:
             if not np.isfinite(m).all():
                 continue      # dimension without variance
-            ia = ax.inset_axes([x, y, 0.18, 0.18])
+            ia = ax.inset_axes([x, y, s, s])
             draw_map(ia, m, mont, n_grid=40 if big else 28, contours=big)
+        ax.set_axes_locator(_ShrinkLocator(s + g_lb + 0.025))
+    ax.set_title(title, fontsize=13 if big else 10, y=top)
+
+
+MDS_MAP_SIZE = 0.14          # size of the axis maps relative to the MDS plot
+
+
+class _ShrinkLocator:
+    """Axes locator: the axes' grid slot shrunk on every side by ``frac`` of the plot size (room for
+    the maps outside the plot); follows resizing of the figure."""
+
+    def __init__(self, frac):
+        self.frac = frac
+
+    def __call__(self, ax, renderer):
+        from matplotlib.transforms import Bbox
+        ss = ax.get_subplotspec()
+        b = ss.get_position(ax.figure) if ss is not None else ax.get_position(original=True)
+        # the plot is square: the margin is a fraction of the shorter side of the plot
+        fw, fh = ax.figure.get_size_inches()
+        side = min(b.width * fw, b.height * fh) / (1 + 2 * self.frac)
+        mx, my = self.frac * side / fw, self.frac * side / fh
+        return Bbox.from_bounds(b.x0 + mx, b.y0 + my, b.width - 2 * mx, b.height - 2 * my)
+
+
+MDS_MARKERS = ["o", "s", "^", "D", "v", "P", "X", "*", "h", "<", ">", "p"]
+MDS_EDGES = ["#000000", "#f2b705", "#00bcd4", "#e600ac", "#8fd14f", "#a0a0a0", "#ff6f00", "#5b3cc4"]
+MDS_HALOS = ["#ffd8a8", "#b8e0ff", "#c3f0ca", "#f3d0fa", "#fff3a0", "#d0d0d0", "#ffc9c9", "#c5f6fa"]
+MDS_FEATURES = ("fill colour", "symbol", "edge colour", "background")
+
+
+def _mds_points(ax, coords, dims, keys, labels, big, fs):
+    """Points of the MDS: every factor of the cell labels is shown by its own feature of the points
+    (the factor with most levels by the fill colour, then symbol, edge colour, background), with one
+    legend per factor in the corners of the plot; points are labelled with their levels. With more than four factors (or labels without factor structure) the
+    points are labelled with their levels instead."""
+    from matplotlib.lines import Line2D
+    n = coords.shape[0]
+    ms = 11 if big else 7.5
+    named = [d for d in dims if d] if dims else []
+    if not dims or len(dims) > 4 or (len(dims) == 1 and not dims[0] and len(set(labels)) > len(COLORS)):
+        names = [", ".join(str(l) for l in kk) for kk in keys] if dims else list(labels)
+        for k in range(n):
+            ax.plot(coords[k, 0], coords[k, 1], "o", color=COLORS[k % len(COLORS)], ms=ms)
+            ax.annotate(names[k], (coords[k, 0], coords[k, 1]), fontsize=fs, xytext=(5, 5),
+                        textcoords="offset points", color=COLORS[k % len(COLORS)])
+        if named:
+            ax.text(0.01, 0.99, "Labels: " + " / ".join(hdr.factor_name(d) for d in dims), transform=ax.transAxes,
+                    ha="left", va="top", fontsize=fs, fontweight="bold")
+        return
+    names = [", ".join(str(l) for l in kk) for kk in keys]      # labels: the levels, without factor names
+    levels = [[] for _ in dims]
+    for kk in keys:
+        for i, l in enumerate(kk):
+            if l not in levels[i]:
+                levels[i].append(l)
+    # the factor with most levels gets the most distinctive feature (fill colour), and so on
+    order = sorted(range(len(dims)), key=lambda i: -len(levels[i]))
+    dims = [dims[i] for i in order]
+    levels = [levels[i] for i in order]
+    keys = [tuple(kk[i] for i in order) for kk in keys]
+    idx = [[levels[i].index(kk[i]) for i in range(len(dims))] for kk in keys]
+    for k in range(n):
+        j = idx[k]
+        fill = COLORS[j[0] % len(COLORS)]
+        marker = MDS_MARKERS[j[1] % len(MDS_MARKERS)] if len(dims) > 1 else "o"
+        edge = MDS_EDGES[j[2] % len(MDS_EDGES)] if len(dims) > 2 else "#333333"
+        if len(dims) > 3:
+            ax.plot(coords[k, 0], coords[k, 1], "o", ms=ms * 2.3, color=MDS_HALOS[j[3] % len(MDS_HALOS)],
+                    alpha=0.9, zorder=2, markeredgewidth=0)
+        ax.plot(coords[k, 0], coords[k, 1], marker, ms=ms, markerfacecolor=fill, markeredgecolor=edge,
+                markeredgewidth=2.2 if len(dims) > 2 else 0.8, zorder=3, linestyle="none")
+        ax.annotate(names[k], (coords[k, 0], coords[k, 1]), fontsize=fs - 1, xytext=(7, 5),
+                    textcoords="offset points", color="#222222", zorder=4)
+    corners = ["upper left", "upper right", "lower left", "lower right"]
+    for i, d in enumerate(dims):
+        handles = []
+        for li, lev in enumerate(levels[i]):
+            if i == 0:
+                h = Line2D([], [], marker="o", linestyle="none", ms=7, markerfacecolor=COLORS[li % len(COLORS)],
+                           markeredgecolor="#333333")
+            elif i == 1:
+                h = Line2D([], [], marker=MDS_MARKERS[li % len(MDS_MARKERS)], linestyle="none", ms=7,
+                           markerfacecolor="0.6", markeredgecolor="#333333")
+            elif i == 2:
+                h = Line2D([], [], marker="o", linestyle="none", ms=7, markerfacecolor="white",
+                           markeredgecolor=MDS_EDGES[li % len(MDS_EDGES)], markeredgewidth=2.2)
+            else:
+                h = Line2D([], [], marker="o", linestyle="none", ms=11, markerfacecolor=MDS_HALOS[li % len(MDS_HALOS)],
+                           markeredgewidth=0)
+            handles.append(h)
+        title = (hdr.factor_name(d) + f" ({MDS_FEATURES[i]})") if d else None
+        leg = ax.legend(handles, [str(l) for l in levels[i]], title=title, loc=corners[i], fontsize=fs - 1,
+                        title_fontsize=fs - 1, framealpha=0.85, borderpad=0.3, labelspacing=0.25,
+                        handletextpad=0.3, ncol=1 if len(levels[i]) <= 6 else 2)
+        leg.set_zorder(5)
+        ax.add_artist(leg)
 
 
 class MdsView(BaseView):
@@ -806,7 +988,7 @@ class MdsView(BaseView):
         ax = fig.add_subplot(111)
         draw_mds(ax, self.cond_maps[:, i0:i1 + 1, :].mean(axis=1), self.ds.get("montage"), self.labels,
                  self.zoom.value(), big=True)
-        fig.subplots_adjust(left=0.08, right=0.97, top=0.94, bottom=0.08)
+        fig.subplots_adjust(left=0.02, right=0.98, top=0.95, bottom=0.02)
         self.canvas.draw_idle()
 
 

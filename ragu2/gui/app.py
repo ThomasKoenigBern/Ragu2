@@ -15,8 +15,8 @@ def run(argv=None) -> int:
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication(argv)
     app.setApplicationName("Ragu2")
     app.setOrganizationName("Ragu2")
-    from .citation import CitationDialog
-    if CitationDialog().exec() != QtWidgets.QDialog.Accepted:
+    from .citation import ask_citation
+    if not ask_citation():
         return 0
     w = MainWindow()
     w.show()

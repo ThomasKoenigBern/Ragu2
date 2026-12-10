@@ -26,7 +26,8 @@ MS_COLS = ["#1f6fe0", "#20a020", "#e03030", "#00b0b0"]
 KIND_LABEL = {"raw": "Raw data", "processed": "Processed data", "topographic_test": "Topographic test (TANOVA)",
               "gfp_test": "GFP test", "tct": "Topographic consistency test",
               "microstate_maps": "Microstate maps", "microstate_stats": "Microstate statistics",
-              "analysis_run": "Analysis (information on one TANOVA / GFP / microstate statistics call)"}
+              "analysis_run": "Analysis (information on one TANOVA / GFP / microstate statistics call)",
+              "design": "Design (within and between subject factors)"}
 
 
 def _pen(color, w=2.0):
@@ -78,6 +79,23 @@ def _head(p, cx, cy, r, left=BLUE, right=RED, outline="#333333", w=1.6, split="v
 
 def _draw(kind, p):
     s = SIZE
+    if kind == "design":
+        # a 2 x 3 grid of cells (factor levels) with a header row: the design table
+        p.setPen(_pen("#4a3d8f", 1.3))
+        p.setBrush(QtGui.QColor("#ece9fb"))
+        p.drawRoundedRect(QtCore.QRectF(3, 5, 26, 22), 2.5, 2.5)
+        p.setBrush(QtGui.QColor("#7b68d9"))
+        p.drawRect(QtCore.QRectF(3, 5, 26, 6))
+        p.setPen(_pen("#4a3d8f", 1.0))
+        for x in (11.7, 20.3):
+            p.drawLine(QtCore.QPointF(x, 11), QtCore.QPointF(x, 27))
+        p.drawLine(QtCore.QPointF(3, 19), QtCore.QPointF(29, 19))
+        p.setPen(QtCore.Qt.NoPen)
+        p.setBrush(QtGui.QColor("#e0533f"))
+        p.drawEllipse(QtCore.QPointF(16, 15), 2.0, 2.0)
+        p.setBrush(QtGui.QColor("#2b8a3e"))
+        p.drawEllipse(QtCore.QPointF(24.6, 23), 2.0, 2.0)
+        return
     if kind == "analysis_run":
         # sheet with an "i": information about an analysis
         p.setPen(_pen("#5a6472", 1.4))

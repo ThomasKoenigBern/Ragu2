@@ -6,7 +6,7 @@ import html
 from PySide6 import QtCore, QtGui, QtWidgets
 
 from ..core import design as dsg
-from .common import ask, error, ok_cancel
+from .common import TimeSpinBox, ask, error, ok_cancel
 
 
 class OptionsDialog(QtWidgets.QDialog):
@@ -77,11 +77,8 @@ class WindowBox(QtWidgets.QGroupBox):
         we = last.get("window_end", o["window_end"])
         lay = QtWidgets.QGridLayout(self)
         self.whole = QtWidgets.QCheckBox("Whole epoch")
-        self.ws = QtWidgets.QDoubleSpinBox()
-        self.we = QtWidgets.QDoubleSpinBox()
-        for w in (self.ws, self.we):
-            w.setRange(-1e9, 1e9)
-            w.setDecimals(3)
+        self.ws = TimeSpinBox(t)
+        self.we = TimeSpinBox(t)
         self.ws.setValue(float(t[0] if ws is None else ws))
         self.we.setValue(float(t[-1] if we is None else we))
         self.whole.setChecked(ws is None and we is None)
@@ -409,7 +406,6 @@ class EffectsDialog(QtWidgets.QDialog):
         return self.cb_display.isChecked()
 
 
-TestsDialog = EffectsDialog      # name of earlier versions
 
 
 class TCTDialog(QtWidgets.QDialog):
@@ -509,7 +505,3 @@ class TCTDialog(QtWidgets.QDialog):
 
     def window_values(self) -> dict:
         return self.window.values()
-
-    def group_by(self):     # earlier interface
-        b = self.between()
-        return b[0] if b else None

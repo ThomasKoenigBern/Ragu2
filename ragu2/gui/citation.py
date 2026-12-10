@@ -57,3 +57,15 @@ class CitationDialog(QtWidgets.QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         quit_b.setAutoDefault(False)
+
+
+def ask_citation() -> bool:
+    """Show the welcome / citation dialog once for every new version of Ragu2 (the acknowledged
+    version is remembered); returns False if the user quits."""
+    st = QtCore.QSettings("Ragu2", "Ragu2")
+    if st.value("citation_acknowledged_version", "") == __version__:
+        return True
+    if CitationDialog().exec() != QtWidgets.QDialog.Accepted:
+        return False
+    st.setValue("citation_acknowledged_version", __version__)
+    return True

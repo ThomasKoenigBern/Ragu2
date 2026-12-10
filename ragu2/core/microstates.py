@@ -521,6 +521,111 @@ def run_stats(Y, term, within, between, include, maps, f0, f1, times, n_runs, sm
             "subjects_used": st.subj, "conditions_used": st.cond}
 
 
+def bootstrap_ci(Y, term, within, between, include, maps, f0, f1, times, n_boot=1000, level=0.95,
+                 smooth=False, b=3, penalty=0.5, seed=None, filters=None, progress: ProgressFn = None):
+    """Bootstrap confidence intervals of the microstate features of the cells of a factor combination.
+
+    Subjects are drawn with replacement, separately within every group (combination of the levels
+    of the categorical between factors of the term), so the groups keep their sizes; a drawn subject
+    contributes all its conditions. In every bootstrap sample the grand means of the cells are
+    recomputed, the (fixed) maps are fitted and the features extracted, exactly as for the observed
+    data. The interval is the percentile interval of the bootstrap distribution, (1 - level) / 2 and
+    1 - (1 - level) / 2, computed over the samples in which the feature is defined (a class that does
+    not occur in a cell has no onset, offset, centre of gravity or mean GFP).
+
+    Continuous between factors of the term do not define cells; they are ignored here (the
+    intervals then refer to the cells of the other factors, as the features shown for such tests).
+    Returns {"lower", "upper", "median", "defined" (fraction of samples), "n_boot", "level",
+    "seed", "cell_labels"} with arrays (n_cells, k, 6).
+    """
+    wmap = {f["name"]: f for f in within}
+    bmap = {f["name"]: f for f in between}
+    if any(t in wmap and wmap[t]["type"] == dsg.CONTINUOUS for t in term):
+        raise ValueError("Confidence intervals for continuous within-subject factors are not supported.")
+    cterm = [t for t in term if not (t in bmap and bmap[t]["type"] == dsg.CONTINUOUS)]
+    st = stats.setup_term(cterm, within, between, include, Y, need_perms=False, filters=filters)
+    YI = Y[np.ix_(st.subj, st.cond)]
+    S, C, T, E = YI.shape
+    Yf = YI.reshape(S * C, T * E)
+    k = maps.shape[0]
+    n_cells = len(st.cell_labels)
+    A = np.zeros((n_cells, S * C))
+    ci = st.cell_index.ravel()
+    for c in range(n_cells):
+        m = ci == c
+        A[c, m] = 1.0 / m.sum()
+    # groups: cell index = between cell * (number of within cells) + within cell, and every subject
+    # has all within cells, so the between cell (group) of a subject follows from its first entry
+    w_cells = len({int(x) for x in st.cell_index[0]})
+    groups = st.cell_index[:, 0] // max(w_cells, 1) if st.cell_index.size else np.zeros(S, int)
+    strata = [np.flatnonzero(groups == g) for g in np.unique(groups)]
+    rng = np.random.default_rng(seed)
+    boot = np.full((n_boot, n_cells, k, 6), np.nan)
+    step = max(1, n_boot // 200)
+    for r in range(n_boot):
+        sidx = np.empty(S, int)
+        for idx in strata:
+            sidx[idx] = rng.choice(idx, size=idx.size, replace=True)
+        src = (sidx[:, None] * C + np.arange(C)[None, :]).ravel()
+        gm = (A @ Yf[src]).reshape(n_cells, T, E)
+        lab, fit, gfp = fit_maps(gm, maps, f0, f1, smooth, b, penalty)
+        boot[r] = features(lab, fit, gfp, k, times)
+        if r % step == 0:
+            _progress(progress, (r + 1) / n_boot, f"Bootstrap sample {r + 1} of {n_boot}")
+    alpha = (1.0 - float(level)) / 2.0
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        lower = np.nanquantile(boot, alpha, axis=0)
+        upper = np.nanquantile(boot, 1.0 - alpha, axis=0)
+        median = np.nanmedian(boot, axis=0)
+    defined = np.mean(np.isfinite(boot), axis=0)
+    labels = [" | ".join(l) for l in st.cell_labels] or ["All"]
+    return {"lower": lower, "upper": upper, "median": median, "defined": defined, "n_boot": int(n_boot),
+            "level": float(level), "seed": seed, "cell_labels": [l or "All" for l in labels]}
+
+
+def write_features_table(path, run: dict, unit: str = "ms"):
+    """CSV table of the features of a microstate statistics result: one row per cell, class and
+    feature with the value, the bootstrap confidence interval (if computed), the fraction of
+    bootstrap samples in which the feature was defined, and the p-value of the effect."""
+    import csv
+    F = np.asarray(run["cell_features"], float)
+    labels = list(run["cell_labels"])
+    p = np.asarray(run["p"], float)
+    ci = run.get("ci")
+    if ci is not None and list(ci["cell_labels"]) != labels:
+        ci = None
+    units = {0: unit, 1: unit, 2: unit, 3: f"GFP x {unit}", 4: unit, 5: "GFP"}
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        head = ["Effect", "Cell", "Class", "Feature", "Unit", "Value"]
+        if ci is not None:
+            lv = f"{100 * float(ci['level']):g}%"
+            head += [f"CI {lv} lower", f"CI {lv} upper", "Bootstrap median", "Fraction defined"]
+        head += ["p (effect)"]
+        w.writerow(head)
+        term = " x ".join(run.get("term", [])) or "all data"
+        for c, lab in enumerate(labels):
+            for m in range(F.shape[1]):
+                for j, name in enumerate(FEATURES):
+                    row = [term, lab, m + 1, name, units[j], _num(F[c, m, j])]
+                    if ci is not None:
+                        row += [_num(ci["lower"][c, m, j]), _num(ci["upper"][c, m, j]),
+                                _num(ci["median"][c, m, j]), _num(ci["defined"][c, m, j])]
+                    row += [_num(p[m, j])]
+                    w.writerow(row)
+        if ci is not None:
+            w.writerow([])
+            w.writerow([f"Bootstrap: {int(ci['n_boot'])} samples, seed {ci.get('seed')}; percentile intervals; "
+                        "subjects resampled within groups; maps fixed"])
+
+
+def _num(v):
+    v = float(v)
+    return "" if not np.isfinite(v) else f"{v:.6g}"
+
+
 # ---------------------------------------------------------------------------
 # Text files of maps
 # ---------------------------------------------------------------------------

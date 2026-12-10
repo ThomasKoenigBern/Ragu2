@@ -108,7 +108,6 @@ def make_permutations(values: np.ndarray, n_subjects: int, within: bool,
     return base
 
 
-PERM_SCHEME = "factor-constrained-v2"
 
 
 def _strata(other_values, n):

@@ -5,7 +5,7 @@ import numpy as np
 from PySide6 import QtCore, QtWidgets
 
 from ..core import design as dsg
-from .common import MplCanvas, error, ok_cancel
+from .common import DurationSpinBox, MplCanvas, TimeSpinBox, error, ok_cancel
 from .dialogs_analysis import EffectsDialog
 
 
@@ -32,13 +32,14 @@ def _term_list(prj, nid, allow_empty, allow_cont_within=True):
 
 
 class SmoothingBox(QtWidgets.QGroupBox):
-    def __init__(self, smooth=False, window_ms=20.0, besag=0.5, unit="ms"):
+    def __init__(self, smooth=False, window_ms=20.0, besag=0.5, unit="ms", delta_x=None):
         super().__init__("Temporal smoothing of the microstate labels")
         f = QtWidgets.QFormLayout(self)
         self.on = QtWidgets.QCheckBox("Smooth labels")
         self.on.setChecked(bool(smooth))
-        self.win = QtWidgets.QDoubleSpinBox()
-        self.win.setRange(0.1, 1e6)
+        self.win = DurationSpinBox(delta_x) if delta_x else QtWidgets.QDoubleSpinBox()
+        if not delta_x:
+            self.win.setRange(0.1, 1e6)
         self.win.setValue(float(window_ms))
         self.win.setToolTip("Total width of the smoothing window; the label of a time point is compared with "
                             "the labels within ± half of this width")
@@ -66,15 +67,35 @@ class IdentifyMSDialog(QtWidgets.QDialog):
     def __init__(self, parent, prj, nid):
         super().__init__(parent)
         self.setWindowTitle("Identify microstate maps")
-        self.resize(640, 680)
+        self.resize(660, 820)
         ds = prj.dataset(nid)
         # defaults: the settings of the most recent maps node below this data node
         kids = [c for c in prj.children(nid) if c.kind == "microstate_maps" and c.params.get("source") == "identified"]
         prev = kids[-1].results["microstates"]["params"] if kids else {}
         lay = QtWidgets.QVBoxLayout(self)
-        lay.addWidget(QtWidgets.QLabel("Cluster the grand-mean ERPs of the cells of this factor combination:"))
+        src = QtWidgets.QGroupBox("Source of the maps")
+        sl = QtWidgets.QGridLayout(src)
+        self.r_ident = QtWidgets.QRadioButton("Identify the maps in the data")
+        self.r_load = QtWidgets.QRadioButton("Load maps from a file (CSV text written by Ragu2, or a Ragu ASCII "
+                                             "file with one map per row):")
+        self.r_ident.setChecked(True)
+        self.file = QtWidgets.QLineEdit()
+        self.b_browse = QtWidgets.QPushButton("Browse...")
+        self.b_browse.clicked.connect(self._browse)
+        sl.addWidget(self.r_ident, 0, 0, 1, 2)
+        sl.addWidget(self.r_load, 1, 0, 1, 2)
+        sl.addWidget(self.file, 2, 0)
+        sl.addWidget(self.b_browse, 2, 1)
+        lay.addWidget(src)
+        self.ident_box = QtWidgets.QWidget()
+        il = QtWidgets.QVBoxLayout(self.ident_box)
+        il.setContentsMargins(0, 0, 0, 0)
+        il.addWidget(QtWidgets.QLabel("Cluster the grand-mean ERPs of the cells of this factor combination:"))
         self.terms = _term_list(prj, nid, True)
-        lay.addWidget(self.terms, 1)
+        il.addWidget(self.terms, 1)
+        lay.addWidget(self.ident_box, 1)
+        outer_lay = lay
+        lay = il
         f = QtWidgets.QFormLayout()
         self.kmin = QtWidgets.QSpinBox()
         self.kmax = QtWidgets.QSpinBox()
@@ -97,8 +118,7 @@ class IdentifyMSDialog(QtWidgets.QDialog):
         f.addRow("k-means restarts:", self.restarts)
         lay.addLayout(f)
         self.smooth = SmoothingBox(prev.get("smooth", False), prev.get("window_ms", 20.0), prev.get("besag", 0.5),
-                                   ds["unit"])
-        lay.addWidget(self.smooth)
+                                   ds["unit"], ds["delta_x"])
         xb = QtWidgets.QGroupBox("Cross-validation of the number of maps (as in Ragu)")
         xf = QtWidgets.QFormLayout(xb)
         self.xval = QtWidgets.QCheckBox("Compute cross-validation")
@@ -117,11 +137,8 @@ class IdentifyMSDialog(QtWidgets.QDialog):
         t = prj.times(nid)
         wb = QtWidgets.QGroupBox("Time window of the data included in the clustering")
         wf = QtWidgets.QFormLayout(wb)
-        self.ws = QtWidgets.QDoubleSpinBox()
-        self.we = QtWidgets.QDoubleSpinBox()
-        for w in (self.ws, self.we):
-            w.setRange(-1e9, 1e9)
-            w.setDecimals(2)
+        self.ws = TimeSpinBox(t, 2)
+        self.we = TimeSpinBox(t, 2)
         pw = prev.get("window")
         self.ws.setValue(float(pw[0] if pw else (t[0] if o["window_start"] is None else o["window_start"])))
         self.we.setValue(float(pw[1] if pw else (t[-1] if o["window_end"] is None else o["window_end"])))
@@ -129,9 +146,36 @@ class IdentifyMSDialog(QtWidgets.QDialog):
         wf.addRow(f"To ({ds['unit']}):", self.we)
         wf.addRow(QtWidgets.QLabel(f"Data range: {t[0]:g} to {t[-1]:g} {ds['unit']}"))
         lay.addWidget(wb)
-        lay.addWidget(ok_cancel(self))
+        outer_lay.addWidget(self.smooth)
+        outer_lay.addWidget(ok_cancel(self))
+        for r in (self.r_ident, self.r_load):
+            r.toggled.connect(self._mode)
+        self._mode()
+
+    def _mode(self, *_):
+        load = self.r_load.isChecked()
+        self.ident_box.setEnabled(not load)
+        self.file.setEnabled(load)
+        self.b_browse.setEnabled(load)
+
+    def _browse(self):
+        fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Microstate maps", "",
+                                                      "Map files (*.csv *.txt *.asc);;All files (*)")
+        if fn:
+            self.file.setText(fn)
+            self.r_load.setChecked(True)
+
+    def load_file(self) -> str:
+        """The map file to load, or '' when the maps are to be identified."""
+        return self.file.text().strip() if self.r_load.isChecked() else ""
 
     def accept(self):
+        if self.r_load.isChecked():
+            if not self.file.text().strip():
+                error(self, "Select a map file.")
+                return
+            super().accept()
+            return
         if self.terms.currentItem() is None:
             error(self, "Select a factor combination.")
             return
@@ -197,35 +241,14 @@ class ChooseKDialog(QtWidgets.QDialog):
         return int(self.k.currentData())
 
 
-class LoadMSDialog(QtWidgets.QDialog):
-    def __init__(self, parent, unit):
-        super().__init__(parent)
-        self.setWindowTitle("Load microstate maps")
-        lay = QtWidgets.QVBoxLayout(self)
-        row = QtWidgets.QHBoxLayout()
-        self.file = QtWidgets.QLineEdit()
-        b = QtWidgets.QPushButton("Browse...")
-        b.clicked.connect(self._browse)
-        row.addWidget(self.file)
-        row.addWidget(b)
-        lay.addWidget(QtWidgets.QLabel("Map file (CSV text written by Ragu2, or a Ragu ASCII file with one map "
-                                       "per row):"))
-        lay.addLayout(row)
-        self.smooth = SmoothingBox(unit=unit)
-        lay.addWidget(self.smooth)
-        lay.addWidget(ok_cancel(self))
-
-    def _browse(self):
-        fn, _ = QtWidgets.QFileDialog.getOpenFileName(self, "Microstate maps", "",
-                                                      "Map files (*.csv *.txt *.asc);;All files (*)")
-        if fn:
-            self.file.setText(fn)
-
-    def accept(self):
-        if not self.file.text().strip():
-            error(self, "Select a file.")
-            return
-        super().accept()
+def _note(text: str, lines: int = 3) -> QtWidgets.QLabel:
+    """Word-wrapped explanatory label that keeps the height of ``lines`` text lines (wrapped labels
+    in group boxes and form layouts are otherwise squeezed to a single line when space is short)."""
+    lab = QtWidgets.QLabel(text)
+    lab.setWordWrap(True)
+    lab.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Minimum)
+    lab.setMinimumHeight(lab.fontMetrics().lineSpacing() * lines + 4)
+    return lab
 
 
 class MSStatsDialog(EffectsDialog):
@@ -234,7 +257,7 @@ class MSStatsDialog(EffectsDialog):
 
     def __init__(self, parent, prj, nid):
         super().__init__(parent, prj, nid, "microstates")
-        self.resize(860, 820)
+        self.resize(860, 900)
         mnode = prj.node(nid)
         ms = mnode.results["microstates"]
         prm = ms["params"]
@@ -247,25 +270,46 @@ class MSStatsDialog(EffectsDialog):
         f.addRow("Number of maps:", self.k)
         t = prj.times(nid)
         o = prj.options
-        self.ws = QtWidgets.QDoubleSpinBox()
-        self.we = QtWidgets.QDoubleSpinBox()
-        for w in (self.ws, self.we):
-            w.setRange(-1e9, 1e9)
-            w.setDecimals(2)
+        self.ws = TimeSpinBox(t, 2)
+        self.we = TimeSpinBox(t, 2)
         self.ws.setValue(float(t[0] if o["window_start"] is None else o["window_start"]))
         self.we.setValue(float(t[-1] if o["window_end"] is None else o["window_end"]))
         f.addRow(f"Analysis window from ({ds['unit']}):", self.ws)
         f.addRow(f"to ({ds['unit']}):", self.we)
         self.extra.addLayout(f)
         self.smooth = SmoothingBox(prm.get("smooth", False), prm.get("window_ms", 20.0), prm.get("besag", 0.5),
-                                   ds["unit"])
-        self.extra.addWidget(self.smooth)
-        note = QtWidgets.QLabel(
+                                   ds["unit"], ds["delta_x"])
+        note = _note(
             f"{o['n_runs']} randomization runs (Options). Features: onset, offset, duration, area under the "
             "curve, centre of gravity and mean GFP of every class. Continuous between-subject factors are "
             "tested with the leave-one-out approach of Ragu (slow: every run refits all leave-one-out means).")
         note.setWordWrap(True)
         self.extra.addWidget(note)
+        cb = QtWidgets.QGroupBox("Confidence intervals of the features (bootstrap)")
+        cb.setCheckable(True)
+        cb.setChecked(False)
+        cv = QtWidgets.QVBoxLayout(cb)
+        cl = QtWidgets.QFormLayout()
+        cv.addLayout(cl)
+        self.ci_n = QtWidgets.QSpinBox()
+        self.ci_n.setRange(100, 100000)
+        self.ci_n.setSingleStep(500)
+        self.ci_n.setValue(1000)
+        self.ci_level = QtWidgets.QDoubleSpinBox()
+        self.ci_level.setRange(50.0, 99.9)
+        self.ci_level.setDecimals(1)
+        self.ci_level.setValue(95.0)
+        self.ci_level.setSuffix(" %")
+        cl.addRow("Bootstrap samples:", self.ci_n)
+        cl.addRow("Confidence level:", self.ci_level)
+        cnote = _note("Subjects are resampled with replacement within the groups of the effect; the maps are "
+                      "fitted to the resampled grand means of every cell (percentile intervals; see Help).", 4)
+        cv.addWidget(cnote)
+        self.ci_box = cb
+        row = QtWidgets.QHBoxLayout()          # smoothing and confidence intervals side by side
+        row.addWidget(self.smooth, 1)
+        row.addWidget(cb, 1)
+        self.extra.addLayout(row)
 
     def accept(self):
         if self.we.value() < self.ws.value():
@@ -276,3 +320,9 @@ class MSStatsDialog(EffectsDialog):
     def values(self):
         return (self.terms(), self.k.currentData(), (self.ws.value(), self.we.value()), self.smooth.values(),
                 self.filters())
+
+    def ci_values(self) -> dict:
+        """Arguments of run_microstate_stats for the confidence intervals ({} if not requested)."""
+        if not self.ci_box.isChecked():
+            return {}
+        return {"ci_samples": self.ci_n.value(), "ci_level": self.ci_level.value() / 100.0}

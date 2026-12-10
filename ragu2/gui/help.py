@@ -20,6 +20,8 @@ ICONS = """
 <table cellspacing=3>
 <tr><td><img src="icon:raw"></td><td>imported (raw) data</td>
 <td><img src="icon:processed"></td><td>processed data (filter, baseline)</td></tr>
+<tr><td><img src="icon:design"></td><td>design (within and between subject factors)</td>
+<td></td><td></td></tr>
 <tr><td><img src="icon:analysis_run"></td><td>information node of an analysis</td>
 <td><img src="icon:tct"></td><td>topographic consistency test</td></tr>
 <tr><td><img src="icon:topographic_test"></td><td>topographic test (TANOVA)</td>
@@ -59,27 +61,31 @@ used before an <code>.svg</code>) and can be replaced; <code>python -m ragu2.gui
 missing files.</li>
 <li><b>Python calls</b> (below the tree): the record of all steps (see <i>Files produced by Ragu2</i>).</li>
 <li><b>Results panel</b> (right): the viewers, as tabs or as tiled windows (see <i>Views</i>).</li>
+<li><b>Time fields</b> (windows, latencies, durations) in dialogs and viewers step by one sampling
+interval of the data with the arrow buttons and keys; other values can be typed.</li>
+<li>Every node and every saved file records the version of Ragu2 used (<i>Info...</i>).</li>
 </ul>
 <h2>Menus</h2>
 <table>
-<tr><td><b>File</b></td><td>Save, Save as, Load, Recent files, Exit.</td></tr>
-<tr><td><b>Data</b></td><td>Import (data, data properties, montage) and Process (filter, baseline
-correction, info).</td></tr>
-<tr><td><b>Design</b></td><td>Within and between subject factors.</td></tr>
-<tr><td><b>Analyze</b></td><td>TCT, topographic tests (TANOVA), GFP tests, overall stats, contrasts,
-microstate maps and statistics, and at the bottom the Options (randomization runs, p threshold,
-random seed).</td></tr>
-<tr><td><b>View</b></td><td>Arrange all, Show as tabs, Close all.</td></tr>
-<tr><td><b>Help</b></td><td>This help, Check for updates, About.</td></tr>
+<tr><td><b>File</b></td><td>Open, Open Recent | Close, Save, Save As | Exit.</td></tr>
+<tr><td><b>Data</b></td><td>Import (Import Data, Data Properties, Montage), Process (Filter, Baseline
+Correction, Info) and Add Design (within and between subject factors).</td></tr>
+<tr><td><b>Analyze</b></td><td>Topographic Consistency | TANOVA, Contrasts (t-Maps) | GFP Tests |
+Identify Microstate Maps (or load them from a file), Microstate Statistics | Options (randomization runs,
+p threshold, random seed).</td></tr>
+<tr><td><b>View</b></td><td>Arrange All, Show as Tabs | Close All.</td></tr>
+<tr><td><b>Help</b></td><td>Help Contents, Check for Updates, About Ragu2.</td></tr>
 </table>
 <h2>A typical analysis</h2>
 <ol>
 <li><i>Data &rarr; Import</i>: read the ERP files, set the time axis and the montage.</li>
 <li>Optionally <i>Data &rarr; Process</i>: filter and/or baseline-correct (creates child nodes).</li>
-<li><i>Design</i>: define all within and between subject factors of the study.</li>
-<li><i>Analyze &rarr; Topographic consistency</i>: check that the maps are consistent across subjects.</li>
-<li><i>Analyze &rarr; Topographic tests</i> / <i>GFP tests</i>: choose the effects, the analysis window
-and, if needed, a filter; then <i>Overall stats</i> for the correction across time.</li>
+<li><i>Data &rarr; Add Design</i>: define the within and between subject factors (creates a design node;
+analyses start from it or from nodes below it).</li>
+<li><i>Analyze &rarr; Topographic Consistency</i>: check that the maps are consistent across subjects.</li>
+<li><i>Analyze &rarr; TANOVA</i> / <i>GFP Tests</i>: choose the effects, the analysis window and, if
+needed, a filter; then right-click a result &rarr; <i>Overall Statistics</i> for the correction across
+time.</li>
 <li>Optionally <i>Contrasts</i> for specific comparisons and the microstate analysis.</li>
 <li><i>File &rarr; Save</i>: everything is stored in one Matlab-readable file.</li>
 </ol>
@@ -92,8 +98,11 @@ statistical model of the parent accounts for.</p>
 <li><b>Imported data</b> form a top-level node. Every import creates a new one; several data sets can be
 held at the same time.</li>
 <li><b>Processed data</b> (filter, baseline correction) are child nodes that hold a transformed copy of
-their parent's data. The parent is kept, so several versions (e.g. different filters) can coexist.
-The design (factors) belongs to the top-level node and is shared by all its processed versions.</li>
+their parent's data. The parent is kept, so several versions (e.g. different filters) can coexist.</li>
+<li><b>Design nodes</b> pass on the data of their parent unchanged and add the factors (within and between
+subject design) to them. Every node below a design node uses its design; a branch has exactly one design.
+Statistical analyses are only possible on design nodes and the nodes
+below them.</li>
 <li><b>Test nodes</b> (TANOVA, GFP tests) contain a model: the part of the data explained by the tested
 effect. A test node passes on its <b>residual</b>, i.e. its input minus what its model accounts for. A
 test placed below a test node therefore analyses what the previous effects left unexplained. This is how
@@ -106,8 +115,8 @@ the same data.</li>
 <li><b>Information nodes</b> pass on the data of the node they were started on.</li>
 </ul>
 <p>Nodes below a node depend on it: deleting a node deletes everything below it, processing is disabled
-for data nodes that have analysis nodes below them, and changing a design deletes its analyses (you are
-asked first). Right-click a node and choose <i>Info...</i> to see how its data came about (import
+for data nodes that have analysis nodes below them, and designs cannot be changed (add a new design node
+instead). Right-click a node and choose <i>Info...</i> to see how its data came about (import
 parameters, processing steps, design, analysis parameters).</p>
 """),
 ("Every node has a viewer", 1, """
@@ -117,6 +126,8 @@ contributes:</p>
 <table>
 <tr><td><b>Data node</b></td><td>The data viewer: ERPs of the selected subjects and conditions, with
 maps.</td></tr>
+<tr><td><b>Design node</b></td><td>The design dialog with its within and between subject factors, read
+only.</td></tr>
 <tr><td><b>Information node</b></td><td>The parameters of the analysis and editable notes.</td></tr>
 <tr><td><b>Test node</b> (TANOVA, GFP)</td><td>What the model of the tested effect accounts for: its
 effect size and p-value over time, the maps (or GFP values) of the cells of the effect, and an MDS of
@@ -156,22 +167,23 @@ node and starting an analysis starts it from the node the information node belon
 # ======================================================================= preparing
 ("Preparing an analysis", 0, """
 <h1>Preparing an analysis</h1>
-<p>Before any statistics, Ragu2 needs the data, their time axis and electrode positions, and the full
-design of the study. Optionally, the data are filtered and baseline-corrected. These steps are described
-on the following pages:</p>
+<p>Before any statistics, Ragu2 needs the data, their time axis and electrode positions, and a design
+that says which factors the subjects and conditions belong to. Optionally, the data are filtered and
+baseline-corrected. These steps are described on the following pages:</p>
 <ul>
 <li><b>Data import</b>: ERP files, time axis, montage.</li>
-<li><b>Defining the full design</b>: all within and between subject factors.</li>
+<li><b>Defining the full design</b>: within and between subject factors, as a design node.</li>
 <li><b>Filtering</b>: band-pass and notch filters.</li>
 <li><b>Baseline correction</b>.</li>
 </ul>
-<p>Processing steps create new child nodes and keep the original data, so different preprocessing
-variants can be compared. <i>Data &rarr; Process &rarr; Info</i> lists the import parameters and all
+<p>Processing steps and designs create new child nodes and keep the original data, so different
+preprocessing variants and designs can be compared. Designs can be added before or after filtering and
+baseline correction, but not below statistical analyses. <i>Data &rarr; Process &rarr; Info</i> lists the import parameters and all
 processing steps that lead to the selected node.</p>
 """),
 ("Data import", 1, """
 <h1>Data import</h1>
-<h2>Data &rarr; Import &rarr; Import data</h2>
+<h2>Data &rarr; Import &rarr; Import Data...</h2>
 <p>Ragu2 reads ASCII files that contain one ERP each (one subject, one condition). By default, every
 row of a file is a time frame and every column a channel; check <i>transpose</i> if the files hold
 channels in rows. Columns may be separated by blanks, tabs, commas or semicolons.</p>
@@ -195,7 +207,7 @@ tests that need the missing condition.</li>
 <p>The data are held as <i>subjects &times; conditions &times; time frames &times; channels</i>.
 Importing creates a new top-level node.</p>
 <h2>Data properties</h2>
-<p><i>Data &rarr; Import &rarr; Data properties</i> defines the time axis: the <b>sampling interval</b>
+<p><i>Data &rarr; Import &rarr; Data Properties...</i> defines the time axis: the <b>sampling interval</b>
 (e.g. 2 ms for 500 Hz) and the <b>latency of the first time frame</b> (e.g. -100 ms). The unit is used for
 labels; filtering needs ms or s.</p>
 <h2>Montage</h2>
@@ -216,17 +228,38 @@ read from a text file).</li>
 """),
 ("Defining the full design", 1, """
 <h1>Defining the full design</h1>
-<p>Define <b>all</b> factors of the study once, in the <i>Design</i> menu. The design belongs to the
-top-level data node and is shared by its processed versions. Each analysis later selects what it models:
-any factor or combination of factors can be tested, and any categorical factor can be used as a filter
-that restricts an analysis to some of its levels (e.g. only Day 1, or only conditions 1 and 3). There is
-therefore no need to define separate designs for sub-analyses.</p>
-<h2>Within design</h2>
+<p><i>Data &rarr; Add Design...</i> defines the factors of the data of the selected node (imported or
+processed data without a design above it). The dialog has two tabs, <b>Within subject factors</b> (one value per
+condition) and <b>Between subject factors</b> (one value per subject). When you click OK, the permutations of
+all factors are generated and a new <b>design node</b> named after its factors, e.g. <i>Design (Day &times;
+Condition &times; Group)</i>, is placed below the selected node.</p>
+<ul>
+<li>Statistical analyses (TCT, TANOVA, GFP tests, contrasts, microstates) are only possible on a design node
+or on nodes below it; the Analyze menu is disabled elsewhere.</li>
+<li>A design can be added before or after filtering and baseline correction: processing a design node creates
+processed data below it that keep the design; a design added to processed data applies to them only.</li>
+<li>Every branch of the tree has exactly one design: a design cannot be added below another design. Several
+designs can be added to the same data as separate branches (sibling design nodes, e.g. to compare codings of
+the conditions).</li>
+<li>Designs are not edited after they are created, because analyses depend on them. Right-click any node
+&rarr; <i>Show Design...</i> shows the design that applies to the node in the same dialog, read only.
+Double-clicking a design node opens the <b>design viewer</b>: as the data viewer, but the table lists the
+cells of the design (combinations of the levels of the categorical between factors in rows, of the within
+factors in columns, with one header row per within factor and the number of subjects in each cell; a click
+on a level in a header row selects all cells below it). Selecting cells shows the mean across the subjects of each
+selected cell, averaged over the selected cells (butterfly plot, GFP and the map at the selected latency). To change a design, add a new one to the node above it and delete the old design
+node if it is no longer needed.</li>
+</ul>
+<p>Define <b>all</b> factors of the study in one design. Each analysis later selects what it models: any
+factor or combination of factors can be tested, and any categorical factor can be used as a filter that
+restricts an analysis to some of its levels (e.g. only Day 1, or only conditions 1 and 3). There is
+therefore no need for separate designs for sub-analyses.</p>
+<h2>Within subject factors tab</h2>
 <p>A table with one row per condition and one column per within subject factor; any number of factors
 can be defined. Enter the level of every condition;
 conditions with the same level are combined, empty cells exclude a condition from tests involving the
 factor. <i>Fill factorial design</i> creates crossed factors from the condition order (e.g. 2 &times; 3).</p>
-<h2>Between design</h2>
+<h2>Between subject factors tab</h2>
 <p>A table with one row per subject and one column per between subject factor; any number of factors
 can be defined (e.g. Group, Sex and Age), categorical and continuous ones mixed. Unchecking
 <i>Include</i> removes a subject from all analyses (e.g. outliers); an empty cell excludes the subject only
@@ -246,7 +279,7 @@ effect is the covariance map of the data with the standardized predictor (TANCOV
 factors, the absolute Pearson correlation). 0 means orthogonal factors. Non-orthogonal factors share
 variance, so the order of tests in a sequence matters.</p>
 <h2>Permutations</h2>
-<p>When a design is accepted, 10000 random permutations are generated and stored for every factor (with
+<p>When a design is added, 10000 random permutations are generated and stored for every factor (with
 the random seed of the Options). A permutation of a factor changes <b>only that factor</b>; every
 observation keeps its values of all other factors:</p>
 <ul>
@@ -279,7 +312,7 @@ the analysis to some levels of the factors (see <i>Analyzing the data</i>).</p>
 """),
 ("Baseline correction", 1, """
 <h1>Baseline correction</h1>
-<p><i>Data &rarr; Process &rarr; Baseline correction</i> subtracts the mean of the chosen latency window
+<p><i>Data &rarr; Process &rarr; Baseline Correction...</i> subtracts the mean of the chosen latency window
 from each channel of each ERP. The corrected data form a new child node. Baseline correction can follow
 filtering (select the filtered node first).</p>
 <p class="note">Processing is disabled for nodes that have analysis subnodes.</p>
@@ -339,7 +372,7 @@ too small for the number of decimals shown are therefore displayed as <i>p &lt; 
 <h1>Topographic consistency test (TCT)</h1>
 <h2>In Ragu2</h2>
 <p>Select a data node (or a topographic test node, to test its residual) and choose <i>Analyze &rarr;
-Topographic consistency</i>. The dialog offers every stratification the design permits:</p>
+Topographic Consistency</i>. The dialog offers every stratification the design permits:</p>
 <ul>
 <li><i>Groups</i>: any combination of the categorical between subject factors; the test is computed
 separately for every combination of their levels (none selected: all included subjects form one group).</li>
@@ -372,8 +405,8 @@ event-related fields using randomization tests. <i>Brain Topography</i>, 23, 233
 ("The TANOVA", 1, """
 <h1>Topographic analysis of variance (TANOVA) and GFP tests</h1>
 <h2>In Ragu2</h2>
-<p>Select a data node (or a test node, to continue a sequence) and choose <i>Analyze &rarr; Topographic
-tests</i> (or <i>GFP tests</i>). In the effects dialog, tick the effects, set the analysis window,
+<p>Select a data node (or a test node, to continue a sequence) and choose <i>Analyze &rarr; TANOVA</i>
+(or <i>GFP Tests</i>). In the effects dialog, tick the effects, set the analysis window,
 normalization, node structure and filter (see <i>Analyzing the data</i>). Every effect creates a test
 node below a <i>TANOVA</i> (or <i>GFP</i>) information node.</p>
 <p>The viewer of a test node shows, left, the effect size over time (with the range of the randomization
@@ -384,7 +417,11 @@ the effect at the selection (between subject factors across rows, within factors
 the maps at the ends of the MDS axes. <i>MDS range</i> (or the mouse wheel over the MDS plot) zooms the
 MDS out or in. <i>Enlarge MDS</i> (or a double-click on the MDS plot) opens the MDS in a view of its
 own, with larger labels and axis maps, that can be resized freely (e.g. as a window with <i>View &rarr;
-Arrange all</i>); it has its own range setting and follows the time selection of the linked views. <i>Show</i> selects</p>
+Arrange All</i>); it has its own range setting and follows the time selection of the linked views. In the
+MDS, each factor of the cells is shown by its own feature of the points: the factor with the most levels by
+the fill colour, the next by the symbol, then by the edge colour and by a coloured background (halo); a
+legend per factor gives the coding. The points are labelled with their levels (e.g. <i>Group 1, correct,
+Day 1</i>); with more than four factors, the labels alone identify the cells. <i>Show</i> selects</p>
 <ul><li><b>Conditional mean maps</b>: the mean maps of the cells, computed on the data of the node the
 sequence starts from (not normalized); for continuous predictors, the cell mean &plusmn; the regression
 map for one standard deviation.</li>
@@ -394,8 +431,9 @@ of freedom (shown in the selection line). An effect with one degree of freedom (
 interaction of two-level factors) has only one effect map: all cells show it with a positive or negative
 sign.</li></ul>
 <p>GFP tests show the GFP per cell as a grouped bar graph instead of maps.</p>
-<p><b>Overall stats</b> (<i>Analyze &rarr; Overall stats</i>, on a test node or on a data node for all
-tests below it) correct for testing many time frames:</p>
+<p><b>Overall Statistics</b> (right-click a test node &rarr; <i>Overall Statistics</i>, or a <i>TANOVA</i> /
+<i>GFP</i> information node for all its tests) correct for testing many time frames; they are computed the
+first time and shown in a table with their randomization distributions:</p>
 <table>
 <tr><td><b>Global effect</b></td><td>Mean effect size across the window, compared to the same mean in every
 randomization run.</td></tr>
@@ -442,7 +480,7 @@ field maps with other experimental variables using covariance analysis and resam
 ("Pairwise contrasts", 1, """
 <h1>Pairwise contrasts (t-maps)</h1>
 <h2>In Ragu2</h2>
-<p><i>Analyze &rarr; Contrasts (t-maps)</i> opens a viewer for user-defined contrasts, as the t-mapper of
+<p><i>Analyze &rarr; Contrasts (t-Maps)</i> opens a viewer for user-defined contrasts, as the t-mapper of
 Ragu. It works on the data of the selected node (for a topographic test node, on its residual).</p>
 <ul>
 <li><b>Groups defined by</b>: a categorical between factor whose levels can be chosen on each side, or all
@@ -458,6 +496,11 @@ zero and the t-map of the contrast (constant colour scale, <i>t-map colour scale
 contour lines at every integer t, thick line at t = 0), the channels with maximal and minimal t, and the
 p-value of the TANOVA of the contrast. <i>Export table</i> writes all values per channel to a CSV file.
 Pressing <i>Compute</i> records the call in the Python calls.</p>
+<p>On a topographic test node the contrast is computed on <b>residuals</b>, which is pointed out by a warning
+in the viewer. The effects removed by the preceding tests can remove a contrast partly or completely (e.g. a
+contrast between the levels of a factor whose main effect has been removed). Ragu2 projects the contrast
+weights through the removed effects: the share of the contrast that is not part of the removed effects is
+shown in the result line, and a contrast that has been removed completely is refused with an error.</p>
 <h2 class="what">What it does</h2>
 <p>If both sides contain the same subjects, the contrast is <b>paired</b>: t-values are computed channel by
 channel on the within-subject differences, and the TANOVA randomly flips the sign of each subject's
@@ -479,7 +522,8 @@ and Neuroscience</i>, 938925.</li>
 <h1>Microstate analysis</h1>
 <h2>In Ragu2</h2>
 <h3>Identify microstate maps</h3>
-<p><i>Analyze &rarr; Identify microstate maps</i> on a data node:</p>
+<p><i>Analyze &rarr; Identify Microstate Maps</i> on a data node. Under <i>Source of the maps</i>, choose
+whether the maps are identified in the data or loaded from a file (see below). For identification:</p>
 <ul>
 <li><b>Factor combination</b>: the grand-mean ERPs of its cells are clustered (e.g. W1, W1 &times; B1, or
 all data). Continuous factors contribute the mean &plusmn; the regression for one standard deviation.</li>
@@ -495,11 +539,12 @@ between data and assigned maps) is plotted against k for both sets. Choose the k
 set reaches its plateau.</li>
 </ul>
 <p>The maps form a <b>microstate maps node</b>. After the computation you choose the number of maps; all
-map sets are kept and the number can be changed in the viewer. <i>Load / Save microstate maps</i> reads and
-writes the maps as CSV text (see <i>Files produced by Ragu2</i>); loaded maps are checked against the montage
-and reordered if needed; plain ASCII maps of Ragu (no labels) can be loaded as well.</p>
+map sets are kept and the number can be changed in the viewer. <i>Save maps...</i> in the viewer of a maps
+node writes all its map sets as CSV text (see <i>Files produced by Ragu2</i>). Such files are loaded with
+<i>Load maps from a file</i> in the <i>Identify Microstate Maps</i> dialog; loaded maps are checked against
+the montage and reordered if needed; plain ASCII maps of Ragu (no labels) can be loaded as well.</p>
 <h3>Microstate statistics</h3>
-<p><i>Analyze &rarr; Microstate statistics</i> on a maps node opens the effects dialog (with the filter),
+<p><i>Analyze &rarr; Microstate Statistics</i> on a maps node opens the effects dialog (with the filter),
 plus the number of maps, the analysis window and the smoothing. Every effect creates a <b>statistics
 node</b>; they form a cascade below a <i>Microstate statistics</i> information node.</p>
 <p>The viewer shows the maps, and for every cell the GFP explained by the model as coloured areas (the GFP
@@ -508,6 +553,16 @@ the gap is the part of the GFP the model does not explain. Groups are shown in c
 For a statistics node, a table lists the p-values of all classes and features (onset, offset, duration,
 AUC = area under the curve, COG = centre of gravity, mean GFP; green: below threshold). Click a p-value to
 see that feature in every cell of the effect as a bar graph.</p>
+<h3>Confidence intervals of the features</h3>
+<p>Tick <i>Confidence intervals of the features (bootstrap)</i> in the Microstate Statistics dialog and set
+the number of bootstrap samples (default 1000) and the confidence level (default 95%). For every cell of
+every tested effect, class and feature, a bootstrap confidence interval is then computed and stored with
+the statistics node. The bar graph of a feature shows the intervals as vertical lines with caps; the table
+title says that intervals are available. <i>Export features...</i> in the display of a statistics node
+writes a CSV table with one row per cell, class and feature: the observed value, the lower and upper bound
+of the interval, the median of the bootstrap distribution, the fraction of bootstrap samples in which the
+feature was defined, and the p-value of the effect. The settings (samples, level, seed) appear in the
+information node; with a fixed seed in the Options, the intervals are reproducible.</p>
 <h2 class="what">What it does</h2>
 <p>A microstate analysis describes the ERP as a sequence of a few stable scalp field configurations. The
 maps are found by clustering the grand-mean maps of the cells; every time frame of every cell is then
@@ -523,9 +578,54 @@ factors are tested with the leave-one-out approach of Ragu: jackknife pseudo-val
 (n&minus;1)&middot;F(without subject) are related to the predictor and the predictor is permuted.
 Continuous within factors and combinations of continuous and categorical between factors are not
 supported.</p>
+<h3>Bootstrap confidence intervals: what they do</h3>
+<p>The features are properties of grand means, so there is no subject-level value whose standard error
+could be computed directly. Instead, the sampling variability of every feature is estimated with a
+<b>nonparametric bootstrap over subjects</b> (Efron &amp; Tibshirani, 1993), as in Ragu:</p>
+<ol>
+<li>A bootstrap sample draws subjects with replacement, separately within every group, i.e. every
+combination of the levels of the categorical between factors of the effect; every group keeps its size.
+A drawn subject contributes all its conditions, so the within-subject structure is preserved.</li>
+<li>In the bootstrap sample, the grand means of all cells are computed, the microstate maps are fitted to
+them (with the same window and smoothing as the statistics), and the six features are extracted, exactly as
+for the observed data.</li>
+<li>After all samples, the interval of a feature is the <b>percentile interval</b> of its bootstrap
+distribution: for a level of 95%, the 2.5th and the 97.5th percentile. Samples in which the feature is
+undefined (the class does not occur in the cell, so it has no onset, offset, centre of gravity or mean GFP)
+are left out; the exported table gives the fraction of samples in which the feature was defined. An
+interval based on few defined samples is unreliable, and a class that often disappears from a cell is
+itself an informative result.</li>
+</ol>
+<p>Points to keep in mind:</p>
+<ul>
+<li>The <b>maps are kept fixed</b>. The intervals describe the variability of the features given the maps,
+not the uncertainty of the maps themselves (re-identifying the maps in every sample would change the
+classes and make them incomparable across samples).</li>
+<li>The intervals describe the precision of the features of each cell. They are <b>not a test</b> of
+differences between cells: overlapping or non-overlapping intervals of two cells do not correspond to the
+randomization test of the effect, which is the test to report. The intervals are not corrected for the
+number of cells, classes and features.</li>
+<li><b>Bias</b>: features that depend on the strength of the grand-mean field, above all the mean GFP, are
+biased upwards in bootstrap samples. Duplicated subjects reduce the number of independent subjects in the
+average, so less noise cancels and the GFP of the bootstrap grand mean is larger. The whole bootstrap
+distribution is then shifted, and the observed value can lie near or below the lower bound. The bar graph
+says so when this happens; the exported bootstrap median shows the size of the shift. Timing features
+(onset, offset, duration, centre of gravity) and the area under the curve, which is based on the fit of the
+maps, are much less affected.</li>
+<li>Percentile intervals of features with few possible values (onset, offset and duration are multiples of
+the sampling interval) are coarse.</li>
+<li>Continuous between factors of an effect do not define cells; the intervals then refer to the cells of
+the other factors (all subjects resampled together), as the features shown for such tests.</li>
+</ul>
+<p class="note">Ragu wrote such intervals to a text file (<code>RaguMSConfInterval</code>). Ragu2
+computes them in the same way, with one correction: Ragu passed the percentiles to Matlab's
+<code>prctile</code> as fractions (e.g. 0.025 and 0.975) although the function expects percent (2.5 and 97.5),
+so both bounds of its intervals lay within the lowest 1% of the bootstrap distribution.</p>
 <h2>References</h2>
 <ul><li>Koenig T, Stein M, Grieder M, Kottlow M (2014). A tutorial on data-driven methods for statistically
 assessing ERP topographies. <i>Brain Topography</i>, 27, 72-83.</li>
+<li>Efron B, Tibshirani RJ (1993). <i>An Introduction to the Bootstrap</i>. New York: Chapman &amp; Hall.
+(Bootstrap confidence intervals)</li>
 <li>Murray MM, Brunet D, Michel CM (2008). Topographic ERP analyses: a step-by-step tutorial review.
 <i>Brain Topography</i>, 20, 249-264.</li></ul>
 """),
@@ -535,15 +635,19 @@ assessing ERP topographies. <i>Brain Topography</i>, 27, 72-83.</li>
 <p>Every node has a viewer (double-click), and further views of its data are available by right-click.</p>
 <h2>Views of a node's data</h2>
 <table>
-<tr><td><b>Show results / Show data</b></td><td>The node's own viewer (double-click): data viewer for data
+<tr><td><b>Show Results / Show Data</b></td><td>The node's own viewer (double-click): data viewer for data
 nodes; parameters and notes for information nodes; results for test, TCT and microstate nodes.</td></tr>
-<tr><td><b>View data</b></td><td>The data viewer. For test nodes, a selector chooses the <i>input of the
+<tr><td><b>View Data</b></td><td>The data viewer. For test nodes, a selector chooses the <i>input of the
 test</i> (the data, or the residual of the previous test), the <i>residual after the test</i> (what the node
 passes on) or the <i>removed effect</i> (what the model of the node accounts for).</td></tr>
-<tr><td><b>Explained variance</b></td><td>For test nodes: the share of variance explained by each effect
+<tr><td><b>Explained Variance</b></td><td>For test nodes: the share of variance explained by each effect
 of the sequence (see <i>The explained variance view</i>).</td></tr>
-<tr><td><b>Show overall stats</b></td><td>For test nodes with overall statistics: the table of global
-effect, global count, AUC and duration with their randomization distributions.</td></tr>
+<tr><td><b>Overall Statistics</b></td><td>For test nodes and TANOVA / GFP information nodes: global
+effect, global count, AUC and duration threshold (computed on first use) with their randomization
+distributions.</td></tr>
+<tr><td><b>Show Design...</b></td><td>The design that applies to the node (from the nearest design node
+above it), read only. Double-clicking a design node opens the design viewer (mean of selected design
+cells).</td></tr>
 <tr><td><b>Info...</b></td><td>Everything about a node: data, processing steps, design, analysis
 parameters, notes.</td></tr>
 </table>
@@ -555,11 +659,11 @@ already open is brought to the front instead of opened twice; recomputed results
 Collapsing a branch of the tree closes the views of the nodes it hides.</p>
 <h2>View menu</h2>
 <table>
-<tr><td><b>Arrange all</b></td><td>All views as separate windows of equal size, tiled in the results panel;
+<tr><td><b>Arrange All</b></td><td>All views as separate windows of equal size, tiled in the results panel;
 they can be moved, resized, minimized and closed individually, and are tiled again when windows open or
 close.</td></tr>
-<tr><td><b>Show as tabs</b></td><td>One tab per view.</td></tr>
-<tr><td><b>Close all</b></td><td>Closes all views.</td></tr>
+<tr><td><b>Show as Tabs</b></td><td>One tab per view.</td></tr>
+<tr><td><b>Close All</b></td><td>Closes all views.</td></tr>
 </table>
 <h2>Figure toolbar and maps</h2>
 <p>Every figure has a toolbar: <i>Home</i> (original view), <i>Back / Forward</i> (through zoom and pan
@@ -571,7 +675,7 @@ negative. Factor names are shown once as row / column headers, the panels carry 
 ("The data view", 1, """
 <h1>The data view</h1>
 <p>The data viewer is the viewer of data nodes, and is available for every other node by right-click
-&rarr; <i>View data</i>. As Ragu's data viewer, it shows a table of all subjects &times; conditions;
+&rarr; <i>View Data</i>. As Ragu's data viewer, it shows a table of all subjects &times; conditions;
 select one or several cells (subjects and conditions) and their mean is shown as a butterfly plot (all
 channels) with its GFP (red). Click on the curves to show the map at that latency, drag to average an
 interval; + / &minus; change the scale.</p>
@@ -589,7 +693,7 @@ computed on.</p>
 """),
 ("The explained variance view", 1, """
 <h1>The explained variance view</h1>
-<p>Right-click a test node &rarr; <i>Explained variance</i> plots, over time, the share of the total variance
+<p>Right-click a test node &rarr; <i>Explained Variance</i> plots, over time, the share of the total variance
 of the sequence's input explained by each effect tested on the path to the node:</p>
 <ul>
 <li><b>Sequential</b> (Type I): as tested, each effect on the residual of the previous ones;</li>
@@ -608,11 +712,13 @@ views. For filtered tests, the variance of the filtered data is used.</p>
 <h1>Files produced by Ragu2</h1>
 <h2>File menu</h2>
 <table>
-<tr><td><b>Save</b> / <b>Save as...</b></td><td>Write the complete project (all nodes, designs,
-permutations, results, notes, options and the Python call log) to one file.</td></tr>
-<tr><td><b>Load...</b></td><td>Replace the project in memory by a saved one (unsaved changes are pointed
+<tr><td><b>Open...</b></td><td>Replace the project in memory by a saved one (unsaved changes are pointed
 out first).</td></tr>
-<tr><td><b>Recent files</b></td><td>The last ten projects loaded or saved.</td></tr>
+<tr><td><b>Open Recent</b></td><td>The last ten projects opened or saved.</td></tr>
+<tr><td><b>Close</b></td><td>Close the project in memory (unsaved changes are pointed out first) and start
+an empty one.</td></tr>
+<tr><td><b>Save</b> / <b>Save As...</b></td><td>Write the complete project (all nodes, designs,
+permutations, results, notes, options and the Python call log) to one file.</td></tr>
 </table>
 <p>The title bar shows a <b>*</b> when there are unsaved changes.</p>
 <h2>Project files (.mat)</h2>
@@ -620,24 +726,31 @@ out first).</td></tr>
 <pre>
 s = load('project.mat');  r = s.ragu2;
 r.format, r.version, r.saved      % 'Ragu2', file format version, date
+r.ragu2_version                   % version of Ragu2 that saved the file
 r.options                         % n_runs, threshold, seed, default window / averaging / normalization
 r.log                             % Python calls (cell array of strings)
 r.nodes{i}                        % one structure per node:
-   .id, .name, .kind, .parent     % kind: 'raw', 'processed', 'analysis_run', 'topographic_test',
-                                  %       'gfp_test', 'tct', 'microstate_maps', 'microstate_stats'
+   .id, .name, .kind, .parent     % kind: 'raw', 'processed', 'design', 'analysis_run',
+                                  %       'topographic_test', 'gfp_test', 'tct', 'microstate_maps',
+                                  %       'microstate_stats'
    .created                       % date and time
+   .ragu2_version                 % version of Ragu2 that computed the node (also shown by Info...)
    .params                        % parameters (analysis window, filter, notes, ...)
-   .data                          % data nodes: subjects x conditions x time frames x channels
-   .dataset                       % top-level data nodes: the data set
+   .data                          % raw and processed nodes: subjects x conditions x time frames x channels
+                                  % (design nodes use the data of their parent; not stored again)
+   .dataset                       % imported data nodes: the data set; design nodes: the factors
    .results                       % analysis results
 </pre>
 <p>Parent / child relations are given by <code>parent</code> (the id of the parent node, empty for
 top-level nodes).</p>
-<h3>Data set (<code>nodes{i}.dataset</code> of a top-level node)</h3>
+<h3>Data set (<code>nodes{i}.dataset</code> of an imported data node)</h3>
 <pre>
 subjects, conditions, filenames   % labels and imported files
 delta_x, onset, unit              % time axis
 montage                           % labels, xyz (unit vectors), theta / phi (Ragu convention)
+</pre>
+<h3>Design (<code>nodes{i}.dataset</code> of a design node)</h3>
+<pre>
 include                           % subjects included in the analyses
 within{j}, between{j}             % factors: name, type, values, level labels,
    .permutations                  % within: 10000 x subjects x conditions; between: 10000 x subjects (1-based)
@@ -651,7 +764,7 @@ filter, sequential, window, frames, mean_interval, normalize, n_runs, threshold,
 <code>.window</code>, <code>.time</code>; <code>results.p</code> and <code>.es</code> (time frames),
 <code>.es_dist</code> (runs &times; time frames; row 1 = observed), <code>.cell_maps</code> (cells &times;
 time frames &times; channels), <code>.cell_labels</code>, <code>.df_within</code>, <code>.df_between</code>,
-<code>.ss</code>, <code>.ss_input</code>, <code>.overall</code> (after Overall stats).</td></tr>
+<code>.ss</code>, <code>.ss_input</code>, <code>.overall</code> (after Overall Statistics).</td></tr>
 <tr><td><b>tct</b></td><td><code>results.p</code> and <code>.gfp</code> (groups &times; condition cells &times;
 time frames), <code>.hit_count_p</code>, <code>.critical_duration</code>, <code>.group_labels</code>,
 <code>.cell_labels</code>, <code>.group_members</code>, <code>.cell_members</code>, <code>.seed</code>.</td></tr>
@@ -660,7 +773,9 @@ time frames), <code>.hit_count_p</code>, <code>.critical_duration</code>, <code>
 <tr><td><b>microstate_stats</b></td><td><code>results.tests{1}</code>: <code>p</code> and <code>es</code>
 (classes &times; features), <code>es_dist</code> (runs &times; classes &times; features),
 <code>cell_features</code> (cells &times; classes &times; features), <code>features</code>,
-<code>cell_labels</code>, <code>term</code>, <code>maps</code>.</td></tr>
+<code>cell_labels</code>, <code>term</code>, <code>maps</code>; with confidence intervals
+<code>ci</code>: <code>lower</code>, <code>upper</code>, <code>median</code>, <code>defined</code> (cells &times;
+classes &times; features), <code>n_boot</code>, <code>level</code>, <code>seed</code>.</td></tr>
 </table>
 <p>Fields ending in <code>__t</code> / <code>__it</code> hold type information for Python and can be
 ignored in Matlab. Test nodes do not store their residual; Ragu2 recomputes it when needed.</p>
@@ -677,14 +792,13 @@ prj.import_data(directory='/data/oddball', mask='*_std.txt', conditions=['std', 
 prj.set_data_properties('N1', sampling_interval=2.0, onset=-100.0, unit='ms')
 prj.set_montage('N1', '/data/oddball/montage.xyz', axis_order='LR-AP-SI', flip=[False, False, False])
 prj.filter_data('N1', low_cut=1.0, high_cut=30.0, order=4, notch=None)
-prj.set_within_design('N1', [{'name': 'Stimulus', 'type': 'categorical', 'values': [1.0, 2.0]}], seed=123)
-prj.set_between_design('N1', [{'name': 'Group', 'type': 'categorical',
-                               'values': [1.0]*10 + [2.0]*10}], seed=456)
+prj.add_design('N2', within=[{'name': 'Stimulus', 'type': 'categorical', 'values': [1.0, 2.0]}],
+               between=[{'name': 'Group', 'type': 'categorical', 'values': [1.0]*10 + [2.0]*10}],
+               seed=123)
 prj.set_options(n_runs=5000, threshold=0.05, seed=None)
-prj.run_tct('N2', between=['Group'], within=None, seed=7)
-prj.run_tests('N2', [['Stimulus'], ['Group'], ['Stimulus', 'Group']], domain='topographic',
+prj.run_tct('N3', between=['Group'], within=None, seed=7)
+prj.run_tests('N3', [['Stimulus'], ['Group'], ['Stimulus', 'Group']], domain='topographic',
               window_start=0, window_end=400, normalize=True)
-prj.compute_overall_stats('N2')
 prj.save('/data/oddball/results.mat')
 </pre>
 <p>Nodes are addressed by their ids (N1, N2, ...; see <i>Info...</i>). Results are in
@@ -695,6 +809,11 @@ prj.save('/data/oddball/results.mat')
 <h2>Microstate maps (.csv)</h2>
 <p>Text files that hold the maps of all k, one block per k: a line <code># k = 4</code>, a header line
 <code>Class,Fp1,Fp2,...</code> with the channel labels, then one line per map.</p>
+<h2>Microstate feature tables (.csv)</h2>
+<p><i>Export features...</i> of a microstate statistics node writes one row per cell, class and feature:
+effect, cell, class, feature, unit, observed value, and, if computed, the bootstrap interval, the bootstrap
+median and the fraction of samples in which the feature was defined, followed by the p-value of the
+effect.</p>
 <h2>Contrast tables (.csv)</h2>
 <p><i>Export table</i> of a contrast writes one row per quantity and one column per channel: mean of the
 positive and negative side, difference, t of both sides against zero and t of the contrast; a last row
@@ -704,7 +823,7 @@ gives paired / unpaired, degrees of freedom, TANOVA p, runs and the window.</p>
 """),
 # ======================================================================= misc
 ("Updates", 0, """
-<h1>Help &rarr; Check for updates</h1>
+<h1>Help &rarr; Check for Updates</h1>
 <p>Compares the installed version (Help &rarr; About) with the latest version of Ragu2 on GitHub
 (<a href="https://github.com/ThomasKoenigBern/ragu2">github.com/ThomasKoenigBern/ragu2</a>): the newest
 <i>release</i>, or, while no release has been published, the version in <code>ragu2/__init__.py</code> of
@@ -726,10 +845,14 @@ GitHub allows 60 checks per hour from one network address.</p>
 <h1>How to cite</h1>
 <p>Please cite the papers that describe the methods you used:</p>
 """ + references_html() + """
+<p>The welcome window with these references is shown when a new version of Ragu2 is started for the first
+time; once acknowledged, it is not shown again until the next version. Help &rarr; About lists the
+references as well.</p>
 """),
 ("References", 0, """
 <h1>References</h1>
 <ul>
+<li>Efron B, Tibshirani RJ (1993). <i>An Introduction to the Bootstrap</i>. New York: Chapman &amp; Hall.</li>
 <li>Habermann M, Weusmann D, Stein M, Koenig T (2018). A student's guide to randomization statistics for
 multichannel event-related potentials using Ragu. <i>Frontiers in Neuroscience</i>, 12, 355.</li>
 <li>Koenig T, Melie-Garc&iacute;a L, Stein M, Strik W, Lehmann C (2008). Establishing correlations of scalp
